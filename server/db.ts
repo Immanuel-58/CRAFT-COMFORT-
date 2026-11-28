@@ -1,19 +1,35 @@
 import './env.ts';
-import { DatabaseSync, backup } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
+import { Worker } from 'node:worker_threads';
+import { DatabaseSync, backup } from 'node:sqlite';
 import type { DocSequenceType } from './types.ts';
 
-const isVercel = Boolean(
-  process.env.VERCEL ||
-  process.env.AWS_LAMBDA_FUNCTION_NAME ||
-  process.env.LAMBDA_TASK_ROOT
-);
+export interface DbStatement {
+  all(...params: any[]): any[];
+  get(...params: any[]): any;
+  run(...params: any[]): { changes: number; lastInsertRowid?: number | bigint };
+}
 
-const DATA_DIR = isVercel
-  ? path.join('/tmp', 'craft_comfort_data')
-  : path.resolve(process.cwd(), 'data');
+export interface DbClient {
+  prepare(sql: string): DbStatement;
+  exec(sql: string): void;
+  close?(): void;
+}
 
+const isProduction =
+  process.env.NODE_ENV === 'production' ||
+  Boolean(process.env.VERCEL) ||
+  Boolean(process.env.AWS_LAMBDA_FUNCTION_NAME);
+
+export const DATABASE_URL = (
+  process.env.DATABASE_URL ||
+  process.env.SUPABASE_DB_URL ||
+  ''
+).trim();
+
+// Local SQLite paths (strictly for offline local dev / tests)
+const DATA_DIR = path.resolve(process.cwd(), 'data');
 export const DB_PATH = path.resolve(
   process.env.CRAFT_COMFORT_DB_PATH || path.join(DATA_DIR, 'craft_comfort.db')
 );
@@ -21,54 +37,300 @@ export const BACKUPS_DIR = path.resolve(
   process.env.CRAFT_COMFORT_BACKUPS_DIR || path.join(path.dirname(DB_PATH), 'backups')
 );
 
-function ensureDirs(): void {
-  for (const dir of [path.dirname(DB_PATH), BACKUPS_DIR]) {
-    if (!fs.existsSync(dir)) {
-      try {
-        fs.mkdirSync(dir, { recursive: true });
-      } catch (err: any) {
-        console.warn('[Craft Comfort DB] Directory creation note:', dir, err?.message);
+export function toPostgresSql(sql: string): string {
+  let paramIdx = 0;
+  let inString = false;
+  let result = '';
+  for (let i = 0; i < sql.length; i++) {
+    const char = sql[i];
+    if (char === "'") {
+      if (inString && sql[i + 1] === "'") {
+        result += "''";
+        i++;
+        continue;
       }
+      inString = !inString;
+      result += char;
+    } else if (char === '?' && !inString) {
+      paramIdx++;
+      result += `$${paramIdx}`;
+    } else {
+      result += char;
     }
   }
+  return result;
 }
 
-let dbInstance: DatabaseSync | null = null;
+class PostgresSyncBridge implements DbClient {
+  private worker: Worker;
+  private sab: SharedArrayBuffer;
+  private ctrl: Int32Array;
+  private dataBuf: Uint8Array;
+  private encoder = new TextEncoder();
+  private decoder = new TextDecoder();
 
-function openConnection(): DatabaseSync {
-  ensureDirs();
-  const conn = new DatabaseSync(DB_PATH);
-  conn.exec('PRAGMA journal_mode = WAL;');
-  conn.exec('PRAGMA foreign_keys = ON;');
-  conn.exec('PRAGMA busy_timeout = 5000;');
-  return conn;
-}
+  constructor(databaseUrl: string) {
+    // 16 MB shared array buffer
+    this.sab = new SharedArrayBuffer(16 * 1024 * 1024);
+    this.ctrl = new Int32Array(this.sab, 0, 4);
+    this.dataBuf = new Uint8Array(this.sab, 16);
 
-export function getDb(): DatabaseSync {
-  if (!dbInstance) {
-    dbInstance = openConnection();
+    const workerScript = `
+const { workerData, parentPort } = require('node:worker_threads');
+const pg = require('pg');
+
+// Parse NUMERIC (OID 1700) as float to match SQLite numerical behavior
+pg.types.setTypeParser(1700, (val) => (val === null ? null : parseFloat(val)));
+
+const ctrl = new Int32Array(workerData.sab, 0, 4);
+const dataBuf = new Uint8Array(workerData.sab, 16);
+const decoder = new TextDecoder();
+const encoder = new TextEncoder();
+
+const pool = new pg.Pool({
+  connectionString: workerData.databaseUrl,
+  ssl: { rejectUnauthorized: false },
+  max: 10,
+  idleTimeoutMillis: 30000,
+  connectionTimeoutMillis: 10000,
+});
+
+parentPort.on('message', async (cmd) => {
+  if (cmd === 'query') {
+    try {
+      const len = ctrl[1];
+      const text = decoder.decode(dataBuf.subarray(0, len));
+      const req = JSON.parse(text);
+      
+      const result = await pool.query(req.sql, req.params);
+      const resPayload = JSON.stringify({
+        rows: result.rows || [],
+        rowCount: result.rowCount || 0,
+      });
+      const resBytes = encoder.encode(resPayload);
+      dataBuf.set(resBytes);
+      ctrl[1] = resBytes.length;
+      Atomics.store(ctrl, 0, 2); // 2 = success
+    } catch (err) {
+      const errBytes = encoder.encode(err?.message || String(err));
+      dataBuf.set(errBytes);
+      ctrl[1] = errBytes.length;
+      Atomics.store(ctrl, 0, 3); // 3 = error
+    } finally {
+      Atomics.notify(ctrl, 0, 1);
+    }
+  } else if (cmd === 'ping') {
+    try {
+      await pool.query('SELECT 1');
+      Atomics.store(ctrl, 0, 2);
+    } catch (err) {
+      const errBytes = encoder.encode(err?.message || String(err));
+      dataBuf.set(errBytes);
+      ctrl[1] = errBytes.length;
+      Atomics.store(ctrl, 0, 3);
+    } finally {
+      Atomics.notify(ctrl, 0, 1);
+    }
   }
-  return dbInstance;
+});
+`;
+
+    this.worker = new Worker(workerScript, {
+      eval: true,
+      workerData: { sab: this.sab, databaseUrl },
+    });
+    this.worker.unref();
+  }
+
+  public execute(sql: string, params: any[] = []): { rows: any[]; rowCount: number } {
+    const pgSql = toPostgresSql(sql);
+    const reqBytes = this.encoder.encode(JSON.stringify({ sql: pgSql, params }));
+    this.dataBuf.set(reqBytes);
+    this.ctrl[1] = reqBytes.length;
+    Atomics.store(this.ctrl, 0, 1); // 1 = pending
+
+    this.worker.postMessage('query');
+
+    const waitRes = Atomics.wait(this.ctrl, 0, 1, 30000);
+    if (waitRes === 'timed-out') {
+      throw new Error('[Supabase Postgres Timeout] Database query timed out after 30 seconds.');
+    }
+
+    const status = Atomics.load(this.ctrl, 0);
+    const len = this.ctrl[1];
+    const text = this.decoder.decode(this.dataBuf.subarray(0, len));
+
+    if (status === 3) {
+      throw new Error(`[Supabase Postgres Error] ${text}`);
+    }
+
+    return JSON.parse(text);
+  }
+
+  public ping(): boolean {
+    Atomics.store(this.ctrl, 0, 1);
+    this.worker.postMessage('ping');
+    const waitRes = Atomics.wait(this.ctrl, 0, 1, 5000);
+    if (waitRes === 'timed-out') return false;
+    return Atomics.load(this.ctrl, 0) === 2;
+  }
+
+  public prepare(sql: string): DbStatement {
+    const trimmed = sql.trim();
+    if (trimmed.toUpperCase() === 'BEGIN' || trimmed.toUpperCase() === 'BEGIN IMMEDIATE') {
+      return {
+        all: () => { this.execute('BEGIN'); return []; },
+        get: () => { this.execute('BEGIN'); return undefined; },
+        run: () => { this.execute('BEGIN'); return { changes: 0 }; },
+      };
+    }
+    if (trimmed.toUpperCase() === 'COMMIT') {
+      return {
+        all: () => { this.execute('COMMIT'); return []; },
+        get: () => { this.execute('COMMIT'); return undefined; },
+        run: () => { this.execute('COMMIT'); return { changes: 0 }; },
+      };
+    }
+    if (trimmed.toUpperCase() === 'ROLLBACK') {
+      return {
+        all: () => { this.execute('ROLLBACK'); return []; },
+        get: () => { this.execute('ROLLBACK'); return undefined; },
+        run: () => { this.execute('ROLLBACK'); return { changes: 0 }; },
+      };
+    }
+
+    return {
+      all: (...params: any[]) => {
+        const flattened = params.length === 1 && Array.isArray(params[0]) ? params[0] : params;
+        const res = this.execute(sql, flattened);
+        return res.rows;
+      },
+      get: (...params: any[]) => {
+        const flattened = params.length === 1 && Array.isArray(params[0]) ? params[0] : params;
+        const res = this.execute(sql, flattened);
+        return res.rows[0] || undefined;
+      },
+      run: (...params: any[]) => {
+        const flattened = params.length === 1 && Array.isArray(params[0]) ? params[0] : params;
+        const res = this.execute(sql, flattened);
+        return { changes: res.rowCount, lastInsertRowid: 0 };
+      },
+    };
+  }
+
+  public exec(sql: string): void {
+    const statements = sql
+      .split(';')
+      .map(s => s.trim())
+      .filter(s => s.length > 0);
+    for (const stmt of statements) {
+      this.execute(stmt);
+    }
+  }
+
+  public close(): void {
+    this.worker.terminate();
+  }
+}
+
+let activeDb: DbClient | null = null;
+let activeEngine: 'postgresql' | 'sqlite' | 'none' = 'none';
+
+function initDb(): DbClient {
+  // 1. If DATABASE_URL is provided, ALWAYS use Supabase PostgreSQL
+  if (DATABASE_URL) {
+    try {
+      const pgBridge = new PostgresSyncBridge(DATABASE_URL);
+      activeEngine = 'postgresql';
+      return pgBridge;
+    } catch (err: any) {
+      console.error('[Craft Comfort DB] Failed to initialize Supabase PostgreSQL bridge:', err?.message || err);
+      throw err;
+    }
+  }
+
+  // 2. In Production (Vercel / AWS Lambda), ephemeral SQLite fallback is strictly FORBIDDEN!
+  if (isProduction) {
+    activeEngine = 'none';
+    throw new Error(
+      '[Craft Comfort Production Security] Production database is not configured. ' +
+      'DATABASE_URL environment variable (Supabase PostgreSQL Transaction Pooler) is required in production. ' +
+      'Ephemeral SQLite fallback in /tmp is strictly disabled to protect business records and financial data from data loss.'
+    );
+  }
+
+  // 3. Local Development / Offline Testing: Use local SQLite
+  for (const dir of [path.dirname(DB_PATH), BACKUPS_DIR]) {
+    if (!fs.existsSync(dir)) {
+      try { fs.mkdirSync(dir, { recursive: true }); } catch {}
+    }
+  }
+  const sqliteConn = new DatabaseSync(DB_PATH);
+  sqliteConn.exec('PRAGMA journal_mode = WAL;');
+  sqliteConn.exec('PRAGMA foreign_keys = ON;');
+  sqliteConn.exec('PRAGMA busy_timeout = 5000;');
+  activeEngine = 'sqlite';
+  return sqliteConn as unknown as DbClient;
+}
+
+export function getDb(): DbClient {
+  if (!activeDb) {
+    activeDb = initDb();
+  }
+  return activeDb;
 }
 
 export function closeDb(): void {
-  if (dbInstance) {
+  if (activeDb) {
     try {
-      dbInstance.exec('PRAGMA wal_checkpoint(TRUNCATE);');
-    } catch {
-      // Ignore checkpoint error during close
-    }
-    dbInstance.close();
-    dbInstance = null;
+      activeDb.close?.();
+    } catch {}
+    activeDb = null;
+    activeEngine = 'none';
   }
 }
 
+export function getDatabaseHealth(): {
+  connected: boolean;
+  engine: 'postgresql' | 'sqlite' | 'none';
+  error?: string;
+} {
+  if (DATABASE_URL) {
+    try {
+      const db = getDb();
+      if (db instanceof PostgresSyncBridge) {
+        const pingOk = db.ping();
+        return { connected: pingOk, engine: 'postgresql', error: pingOk ? undefined : 'Ping timed out' };
+      }
+      return { connected: true, engine: 'postgresql' };
+    } catch (err: any) {
+      return { connected: false, engine: 'postgresql', error: err?.message || String(err) };
+    }
+  }
+
+  if (isProduction) {
+    return {
+      connected: false,
+      engine: 'postgresql',
+      error: 'DATABASE_URL is not configured in Vercel project environment variables.',
+    };
+  }
+
+  return { connected: true, engine: 'sqlite' };
+}
+
 export async function createNativeSnapshot(destPath: string): Promise<void> {
-  const db = getDb();
-  await backup(db, destPath);
+  if (activeEngine === 'sqlite') {
+    await backup(getDb() as any, destPath);
+    return;
+  }
+  console.log('[Craft Comfort DB] Snapshot requested on PostgreSQL. Managed by Supabase automated WAL archiving.');
 }
 
 export function replaceDatabaseWithFile(verifiedSourcePath: string): void {
+  if (activeEngine !== 'sqlite') {
+    throw new Error('replaceDatabaseWithFile is only applicable to local SQLite storage.');
+  }
   closeDb();
   for (const suffix of ['', '-wal', '-shm']) {
     const target = `${DB_PATH}${suffix}`;
@@ -77,7 +339,7 @@ export function replaceDatabaseWithFile(verifiedSourcePath: string): void {
     }
   }
   fs.copyFileSync(verifiedSourcePath, DB_PATH);
-  dbInstance = openConnection();
+  activeDb = initDb();
 }
 
 export function runInTransaction<T>(fn: () => T): T {
@@ -88,7 +350,7 @@ export function runInTransaction<T>(fn: () => T): T {
     db.exec('COMMIT;');
     return result;
   } catch (err) {
-    db.exec('ROLLBACK;');
+    try { db.exec('ROLLBACK;'); } catch {}
     throw err;
   }
 }

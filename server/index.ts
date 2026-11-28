@@ -2,7 +2,7 @@ import './env.ts';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import { closeDb } from './db.ts';
+import { closeDb, getDatabaseHealth } from './db.ts';
 import { runMigrations } from './migrations.ts';
 import {
   checkRateLimit,
@@ -95,7 +95,28 @@ async function routeApiRequest(ctx: RequestContext): Promise<void> {
   }
 
   if (url.pathname === '/api/health' && method === 'GET') {
-    sendJson(res, 200, { ok: true, service: 'craft-comfort-hvac', timestamp: new Date().toISOString() });
+    const dbHealth = getDatabaseHealth();
+    const isProd = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
+
+    if (isProd && !dbHealth.connected) {
+      sendJson(res, 503, {
+        ok: false,
+        service: 'craft-comfort-hvac',
+        environment: 'production',
+        timestamp: new Date().toISOString(),
+        database: dbHealth,
+        error: dbHealth.error || 'Production database unavailable',
+      });
+      return;
+    }
+
+    sendJson(res, 200, {
+      ok: true,
+      service: 'craft-comfort-hvac',
+      environment: process.env.NODE_ENV || 'development',
+      timestamp: new Date().toISOString(),
+      database: dbHealth,
+    });
     return;
   }
 
@@ -136,13 +157,16 @@ async function routeApiRequest(ctx: RequestContext): Promise<void> {
 let isServerlessInitialized = false;
 export async function ensureServerlessInitialized(): Promise<void> {
   if (!isServerlessInitialized) {
-    try {
-      await runMigrations();
-      seedAdminFromEnvIfEmpty();
-      isServerlessInitialized = true;
-    } catch (err: any) {
-      console.error('[Craft Comfort API] Initialization error:', err?.message || err);
+    const isProd = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
+    if (!isProd) {
+      try {
+        await runMigrations();
+        seedAdminFromEnvIfEmpty();
+      } catch (err: any) {
+        console.error('[Craft Comfort API] Local initialization error:', err?.message || err);
+      }
     }
+    isServerlessInitialized = true;
   }
 }
 
@@ -152,6 +176,16 @@ export async function handleApiRequest(req: http.IncomingMessage, res: http.Serv
   try {
     const url = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`);
     const method = req.method || 'GET';
+    const isProd = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
+
+    if (isProd && url.pathname !== '/api/health' && !getDatabaseHealth().connected) {
+      sendJson(res, 503, {
+        error: 'Production database unavailable. Supabase PostgreSQL connection is required. Ephemeral SQLite storage is strictly disabled.',
+        code: 'DATABASE_UNAVAILABLE',
+      });
+      return;
+    }
+
     const ip = getClientIp(req);
     const sessionInfo = resolveSession(req);
     const ctx: RequestContext = {

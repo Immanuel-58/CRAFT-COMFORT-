@@ -16,60 +16,305 @@ import fs6 from "node:fs";
 import path5 from "node:path";
 
 // server/db.ts
-import { DatabaseSync, backup } from "node:sqlite";
 import fs2 from "node:fs";
 import path2 from "node:path";
-var isVercel = Boolean(
-  process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME || process.env.LAMBDA_TASK_ROOT
-);
-var DATA_DIR = isVercel ? path2.join("/tmp", "craft_comfort_data") : path2.resolve(process.cwd(), "data");
+import { Worker } from "node:worker_threads";
+import { DatabaseSync, backup } from "node:sqlite";
+var isProduction = process.env.NODE_ENV === "production" || Boolean(process.env.VERCEL) || Boolean(process.env.AWS_LAMBDA_FUNCTION_NAME);
+var DATABASE_URL = (process.env.DATABASE_URL || process.env.SUPABASE_DB_URL || "").trim();
+var DATA_DIR = path2.resolve(process.cwd(), "data");
 var DB_PATH = path2.resolve(
   process.env.CRAFT_COMFORT_DB_PATH || path2.join(DATA_DIR, "craft_comfort.db")
 );
 var BACKUPS_DIR = path2.resolve(
   process.env.CRAFT_COMFORT_BACKUPS_DIR || path2.join(path2.dirname(DB_PATH), "backups")
 );
-function ensureDirs() {
+function toPostgresSql(sql) {
+  let paramIdx = 0;
+  let inString = false;
+  let result = "";
+  for (let i = 0; i < sql.length; i++) {
+    const char = sql[i];
+    if (char === "'") {
+      if (inString && sql[i + 1] === "'") {
+        result += "''";
+        i++;
+        continue;
+      }
+      inString = !inString;
+      result += char;
+    } else if (char === "?" && !inString) {
+      paramIdx++;
+      result += `$${paramIdx}`;
+    } else {
+      result += char;
+    }
+  }
+  return result;
+}
+var PostgresSyncBridge = class {
+  worker;
+  sab;
+  ctrl;
+  dataBuf;
+  encoder = new TextEncoder();
+  decoder = new TextDecoder();
+  constructor(databaseUrl) {
+    this.sab = new SharedArrayBuffer(16 * 1024 * 1024);
+    this.ctrl = new Int32Array(this.sab, 0, 4);
+    this.dataBuf = new Uint8Array(this.sab, 16);
+    const workerScript = `
+const { workerData, parentPort } = require('node:worker_threads');
+const pg = require('pg');
+
+// Parse NUMERIC (OID 1700) as float to match SQLite numerical behavior
+pg.types.setTypeParser(1700, (val) => (val === null ? null : parseFloat(val)));
+
+const ctrl = new Int32Array(workerData.sab, 0, 4);
+const dataBuf = new Uint8Array(workerData.sab, 16);
+const decoder = new TextDecoder();
+const encoder = new TextEncoder();
+
+const pool = new pg.Pool({
+  connectionString: workerData.databaseUrl,
+  ssl: { rejectUnauthorized: false },
+  max: 10,
+  idleTimeoutMillis: 30000,
+  connectionTimeoutMillis: 10000,
+});
+
+parentPort.on('message', async (cmd) => {
+  if (cmd === 'query') {
+    try {
+      const len = ctrl[1];
+      const text = decoder.decode(dataBuf.subarray(0, len));
+      const req = JSON.parse(text);
+      
+      const result = await pool.query(req.sql, req.params);
+      const resPayload = JSON.stringify({
+        rows: result.rows || [],
+        rowCount: result.rowCount || 0,
+      });
+      const resBytes = encoder.encode(resPayload);
+      dataBuf.set(resBytes);
+      ctrl[1] = resBytes.length;
+      Atomics.store(ctrl, 0, 2); // 2 = success
+    } catch (err) {
+      const errBytes = encoder.encode(err?.message || String(err));
+      dataBuf.set(errBytes);
+      ctrl[1] = errBytes.length;
+      Atomics.store(ctrl, 0, 3); // 3 = error
+    } finally {
+      Atomics.notify(ctrl, 0, 1);
+    }
+  } else if (cmd === 'ping') {
+    try {
+      await pool.query('SELECT 1');
+      Atomics.store(ctrl, 0, 2);
+    } catch (err) {
+      const errBytes = encoder.encode(err?.message || String(err));
+      dataBuf.set(errBytes);
+      ctrl[1] = errBytes.length;
+      Atomics.store(ctrl, 0, 3);
+    } finally {
+      Atomics.notify(ctrl, 0, 1);
+    }
+  }
+});
+`;
+    this.worker = new Worker(workerScript, {
+      eval: true,
+      workerData: { sab: this.sab, databaseUrl }
+    });
+    this.worker.unref();
+  }
+  execute(sql, params = []) {
+    const pgSql = toPostgresSql(sql);
+    const reqBytes = this.encoder.encode(JSON.stringify({ sql: pgSql, params }));
+    this.dataBuf.set(reqBytes);
+    this.ctrl[1] = reqBytes.length;
+    Atomics.store(this.ctrl, 0, 1);
+    this.worker.postMessage("query");
+    const waitRes = Atomics.wait(this.ctrl, 0, 1, 3e4);
+    if (waitRes === "timed-out") {
+      throw new Error("[Supabase Postgres Timeout] Database query timed out after 30 seconds.");
+    }
+    const status = Atomics.load(this.ctrl, 0);
+    const len = this.ctrl[1];
+    const text = this.decoder.decode(this.dataBuf.subarray(0, len));
+    if (status === 3) {
+      throw new Error(`[Supabase Postgres Error] ${text}`);
+    }
+    return JSON.parse(text);
+  }
+  ping() {
+    Atomics.store(this.ctrl, 0, 1);
+    this.worker.postMessage("ping");
+    const waitRes = Atomics.wait(this.ctrl, 0, 1, 5e3);
+    if (waitRes === "timed-out") return false;
+    return Atomics.load(this.ctrl, 0) === 2;
+  }
+  prepare(sql) {
+    const trimmed = sql.trim();
+    if (trimmed.toUpperCase() === "BEGIN" || trimmed.toUpperCase() === "BEGIN IMMEDIATE") {
+      return {
+        all: () => {
+          this.execute("BEGIN");
+          return [];
+        },
+        get: () => {
+          this.execute("BEGIN");
+          return void 0;
+        },
+        run: () => {
+          this.execute("BEGIN");
+          return { changes: 0 };
+        }
+      };
+    }
+    if (trimmed.toUpperCase() === "COMMIT") {
+      return {
+        all: () => {
+          this.execute("COMMIT");
+          return [];
+        },
+        get: () => {
+          this.execute("COMMIT");
+          return void 0;
+        },
+        run: () => {
+          this.execute("COMMIT");
+          return { changes: 0 };
+        }
+      };
+    }
+    if (trimmed.toUpperCase() === "ROLLBACK") {
+      return {
+        all: () => {
+          this.execute("ROLLBACK");
+          return [];
+        },
+        get: () => {
+          this.execute("ROLLBACK");
+          return void 0;
+        },
+        run: () => {
+          this.execute("ROLLBACK");
+          return { changes: 0 };
+        }
+      };
+    }
+    return {
+      all: (...params) => {
+        const flattened = params.length === 1 && Array.isArray(params[0]) ? params[0] : params;
+        const res = this.execute(sql, flattened);
+        return res.rows;
+      },
+      get: (...params) => {
+        const flattened = params.length === 1 && Array.isArray(params[0]) ? params[0] : params;
+        const res = this.execute(sql, flattened);
+        return res.rows[0] || void 0;
+      },
+      run: (...params) => {
+        const flattened = params.length === 1 && Array.isArray(params[0]) ? params[0] : params;
+        const res = this.execute(sql, flattened);
+        return { changes: res.rowCount, lastInsertRowid: 0 };
+      }
+    };
+  }
+  exec(sql) {
+    const statements = sql.split(";").map((s) => s.trim()).filter((s) => s.length > 0);
+    for (const stmt of statements) {
+      this.execute(stmt);
+    }
+  }
+  close() {
+    this.worker.terminate();
+  }
+};
+var activeDb = null;
+var activeEngine = "none";
+function initDb() {
+  if (DATABASE_URL) {
+    try {
+      const pgBridge = new PostgresSyncBridge(DATABASE_URL);
+      activeEngine = "postgresql";
+      return pgBridge;
+    } catch (err) {
+      console.error("[Craft Comfort DB] Failed to initialize Supabase PostgreSQL bridge:", err?.message || err);
+      throw err;
+    }
+  }
+  if (isProduction) {
+    activeEngine = "none";
+    throw new Error(
+      "[Craft Comfort Production Security] Production database is not configured. DATABASE_URL environment variable (Supabase PostgreSQL Transaction Pooler) is required in production. Ephemeral SQLite fallback in /tmp is strictly disabled to protect business records and financial data from data loss."
+    );
+  }
   for (const dir of [path2.dirname(DB_PATH), BACKUPS_DIR]) {
     if (!fs2.existsSync(dir)) {
       try {
         fs2.mkdirSync(dir, { recursive: true });
-      } catch (err) {
-        console.warn("[Craft Comfort DB] Directory creation note:", dir, err?.message);
+      } catch {
       }
     }
   }
-}
-var dbInstance = null;
-function openConnection() {
-  ensureDirs();
-  const conn = new DatabaseSync(DB_PATH);
-  conn.exec("PRAGMA journal_mode = WAL;");
-  conn.exec("PRAGMA foreign_keys = ON;");
-  conn.exec("PRAGMA busy_timeout = 5000;");
-  return conn;
+  const sqliteConn = new DatabaseSync(DB_PATH);
+  sqliteConn.exec("PRAGMA journal_mode = WAL;");
+  sqliteConn.exec("PRAGMA foreign_keys = ON;");
+  sqliteConn.exec("PRAGMA busy_timeout = 5000;");
+  activeEngine = "sqlite";
+  return sqliteConn;
 }
 function getDb() {
-  if (!dbInstance) {
-    dbInstance = openConnection();
+  if (!activeDb) {
+    activeDb = initDb();
   }
-  return dbInstance;
+  return activeDb;
 }
 function closeDb() {
-  if (dbInstance) {
+  if (activeDb) {
     try {
-      dbInstance.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+      activeDb.close?.();
     } catch {
     }
-    dbInstance.close();
-    dbInstance = null;
+    activeDb = null;
+    activeEngine = "none";
   }
 }
+function getDatabaseHealth() {
+  if (DATABASE_URL) {
+    try {
+      const db = getDb();
+      if (db instanceof PostgresSyncBridge) {
+        const pingOk = db.ping();
+        return { connected: pingOk, engine: "postgresql", error: pingOk ? void 0 : "Ping timed out" };
+      }
+      return { connected: true, engine: "postgresql" };
+    } catch (err) {
+      return { connected: false, engine: "postgresql", error: err?.message || String(err) };
+    }
+  }
+  if (isProduction) {
+    return {
+      connected: false,
+      engine: "postgresql",
+      error: "DATABASE_URL is not configured in Vercel project environment variables."
+    };
+  }
+  return { connected: true, engine: "sqlite" };
+}
 async function createNativeSnapshot(destPath) {
-  const db = getDb();
-  await backup(db, destPath);
+  if (activeEngine === "sqlite") {
+    await backup(getDb(), destPath);
+    return;
+  }
+  console.log("[Craft Comfort DB] Snapshot requested on PostgreSQL. Managed by Supabase automated WAL archiving.");
 }
 function replaceDatabaseWithFile(verifiedSourcePath) {
+  if (activeEngine !== "sqlite") {
+    throw new Error("replaceDatabaseWithFile is only applicable to local SQLite storage.");
+  }
   closeDb();
   for (const suffix of ["", "-wal", "-shm"]) {
     const target = `${DB_PATH}${suffix}`;
@@ -78,7 +323,7 @@ function replaceDatabaseWithFile(verifiedSourcePath) {
     }
   }
   fs2.copyFileSync(verifiedSourcePath, DB_PATH);
-  dbInstance = openConnection();
+  activeDb = initDb();
 }
 function runInTransaction(fn) {
   const db = getDb();
@@ -88,7 +333,10 @@ function runInTransaction(fn) {
     db.exec("COMMIT;");
     return result;
   } catch (err) {
-    db.exec("ROLLBACK;");
+    try {
+      db.exec("ROLLBACK;");
+    } catch {
+    }
     throw err;
   }
 }
@@ -4832,7 +5080,26 @@ async function routeApiRequest(ctx) {
     throw new HttpError(429, "Rate limit exceeded. Please slow down requests.");
   }
   if (url.pathname === "/api/health" && method === "GET") {
-    sendJson(res, 200, { ok: true, service: "craft-comfort-hvac", timestamp: (/* @__PURE__ */ new Date()).toISOString() });
+    const dbHealth = getDatabaseHealth();
+    const isProd = process.env.NODE_ENV === "production" || Boolean(process.env.VERCEL);
+    if (isProd && !dbHealth.connected) {
+      sendJson(res, 503, {
+        ok: false,
+        service: "craft-comfort-hvac",
+        environment: "production",
+        timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+        database: dbHealth,
+        error: dbHealth.error || "Production database unavailable"
+      });
+      return;
+    }
+    sendJson(res, 200, {
+      ok: true,
+      service: "craft-comfort-hvac",
+      environment: process.env.NODE_ENV || "development",
+      timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+      database: dbHealth
+    });
     return;
   }
   if (ctx.user && !CSRF_EXEMPT_PATHS.has(url.pathname) && method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
@@ -4861,13 +5128,16 @@ async function routeApiRequest(ctx) {
 var isServerlessInitialized = false;
 async function ensureServerlessInitialized() {
   if (!isServerlessInitialized) {
-    try {
-      await runMigrations();
-      seedAdminFromEnvIfEmpty();
-      isServerlessInitialized = true;
-    } catch (err) {
-      console.error("[Craft Comfort API] Initialization error:", err?.message || err);
+    const isProd = process.env.NODE_ENV === "production" || Boolean(process.env.VERCEL);
+    if (!isProd) {
+      try {
+        await runMigrations();
+        seedAdminFromEnvIfEmpty();
+      } catch (err) {
+        console.error("[Craft Comfort API] Local initialization error:", err?.message || err);
+      }
     }
+    isServerlessInitialized = true;
   }
 }
 async function handleApiRequest(req, res) {
@@ -4876,6 +5146,14 @@ async function handleApiRequest(req, res) {
   try {
     const url = new URL(req.url || "/", `http://${req.headers.host || "127.0.0.1"}`);
     const method = req.method || "GET";
+    const isProd = process.env.NODE_ENV === "production" || Boolean(process.env.VERCEL);
+    if (isProd && url.pathname !== "/api/health" && !getDatabaseHealth().connected) {
+      sendJson(res, 503, {
+        error: "Production database unavailable. Supabase PostgreSQL connection is required. Ephemeral SQLite storage is strictly disabled.",
+        code: "DATABASE_UNAVAILABLE"
+      });
+      return;
+    }
     const ip = getClientIp(req);
     const sessionInfo = resolveSession(req);
     const ctx = {
