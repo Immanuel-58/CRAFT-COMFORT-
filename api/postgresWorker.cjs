@@ -5361,13 +5361,19 @@ var dataBuf = new Uint8Array(import_node_worker_threads.workerData.sab, 16);
 var decoder = new TextDecoder();
 var encoder = new TextEncoder();
 process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
-var cleanUrl = import_node_worker_threads.workerData.databaseUrl.replace(/(\?|&)sslmode=[^&]*/, "");
+var cleanUrl = import_node_worker_threads.workerData.databaseUrl;
+try {
+  const parsed = new URL(import_node_worker_threads.workerData.databaseUrl);
+  parsed.searchParams.delete("sslmode");
+  cleanUrl = parsed.toString();
+} catch {
+}
 var pool = new esm_default.Pool({
   connectionString: cleanUrl,
   ssl: { rejectUnauthorized: false },
   max: 10,
   idleTimeoutMillis: 3e4,
-  connectionTimeoutMillis: 1e4
+  connectionTimeoutMillis: 15e3
 });
 import_node_worker_threads.parentPort?.on("message", async (cmd) => {
   if (cmd === "query") {

@@ -114,9 +114,17 @@ class PostgresSyncBridge implements DbClient {
   public ping(): boolean {
     Atomics.store(this.ctrl, 0, 1);
     this.worker.postMessage('ping');
-    const waitRes = Atomics.wait(this.ctrl, 0, 1, 5000);
-    if (waitRes === 'timed-out') return false;
-    return Atomics.load(this.ctrl, 0) === 2;
+    const waitRes = Atomics.wait(this.ctrl, 0, 1, 15000);
+    if (waitRes === 'timed-out') {
+      throw new Error('[Supabase Postgres Timeout] Database ping timed out after 15 seconds.');
+    }
+    const status = Atomics.load(this.ctrl, 0);
+    if (status === 3) {
+      const len = this.ctrl[1];
+      const text = this.decoder.decode(this.dataBuf.subarray(0, len));
+      throw new Error(`[Supabase Postgres Error] ${text}`);
+    }
+    return status === 2;
   }
 
   public prepare(sql: string): DbStatement {
@@ -245,8 +253,8 @@ export function getDatabaseHealth(): {
     try {
       const db = getDb();
       if (db instanceof PostgresSyncBridge) {
-        const pingOk = db.ping();
-        return { connected: pingOk, engine: 'postgresql', error: pingOk ? undefined : 'Ping timed out' };
+        db.ping();
+        return { connected: true, engine: 'postgresql' };
       }
       return { connected: true, engine: 'postgresql' };
     } catch (err: any) {

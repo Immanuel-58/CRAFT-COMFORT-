@@ -5385,13 +5385,19 @@ var dataBuf = new Uint8Array(import_node_worker_threads.workerData.sab, 16);
 var decoder = new TextDecoder();
 var encoder = new TextEncoder();
 process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
-var cleanUrl = import_node_worker_threads.workerData.databaseUrl.replace(/(\\?|&)sslmode=[^&]*/, "");
+var cleanUrl = import_node_worker_threads.workerData.databaseUrl;
+try {
+  const parsed = new URL(import_node_worker_threads.workerData.databaseUrl);
+  parsed.searchParams.delete("sslmode");
+  cleanUrl = parsed.toString();
+} catch {
+}
 var pool = new esm_default.Pool({
   connectionString: cleanUrl,
   ssl: { rejectUnauthorized: false },
   max: 10,
   idleTimeoutMillis: 3e4,
-  connectionTimeoutMillis: 1e4
+  connectionTimeoutMillis: 15e3
 });
 import_node_worker_threads.parentPort?.on("message", async (cmd) => {
   if (cmd === "query") {
@@ -5509,9 +5515,17 @@ var PostgresSyncBridge = class {
   ping() {
     Atomics.store(this.ctrl, 0, 1);
     this.worker.postMessage("ping");
-    const waitRes = Atomics.wait(this.ctrl, 0, 1, 5e3);
-    if (waitRes === "timed-out") return false;
-    return Atomics.load(this.ctrl, 0) === 2;
+    const waitRes = Atomics.wait(this.ctrl, 0, 1, 15e3);
+    if (waitRes === "timed-out") {
+      throw new Error("[Supabase Postgres Timeout] Database ping timed out after 15 seconds.");
+    }
+    const status = Atomics.load(this.ctrl, 0);
+    if (status === 3) {
+      const len = this.ctrl[1];
+      const text = this.decoder.decode(this.dataBuf.subarray(0, len));
+      throw new Error(`[Supabase Postgres Error] ${text}`);
+    }
+    return status === 2;
   }
   prepare(sql) {
     const trimmed = sql.trim();
@@ -5648,8 +5662,8 @@ function getDatabaseHealth() {
     try {
       const db = getDb();
       if (db instanceof PostgresSyncBridge) {
-        const pingOk = db.ping();
-        return { connected: pingOk, engine: "postgresql", error: pingOk ? void 0 : "Ping timed out" };
+        db.ping();
+        return { connected: true, engine: "postgresql" };
       }
       return { connected: true, engine: "postgresql" };
     } catch (err) {

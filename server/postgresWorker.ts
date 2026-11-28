@@ -10,14 +10,19 @@ const encoder = new TextEncoder();
 
 process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
 
-const cleanUrl = workerData.databaseUrl.replace(/(\?|&)sslmode=[^&]*/, '');
+let cleanUrl = workerData.databaseUrl;
+try {
+  const parsed = new URL(workerData.databaseUrl);
+  parsed.searchParams.delete('sslmode');
+  cleanUrl = parsed.toString();
+} catch {}
 
 const pool = new pg.Pool({
   connectionString: cleanUrl,
   ssl: { rejectUnauthorized: false },
   max: 10,
   idleTimeoutMillis: 30000,
-  connectionTimeoutMillis: 10000,
+  connectionTimeoutMillis: 15000,
 });
 
 parentPort?.on('message', async (cmd: string) => {
