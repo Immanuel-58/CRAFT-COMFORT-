@@ -4,7 +4,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { DocSequenceType } from './types.ts';
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+const isVercel = Boolean(
+  process.env.VERCEL ||
+  process.env.AWS_LAMBDA_FUNCTION_NAME ||
+  process.env.LAMBDA_TASK_ROOT
+);
+
+const DATA_DIR = isVercel
+  ? path.join('/tmp', 'craft_comfort_data')
+  : path.resolve(process.cwd(), 'data');
+
 export const DB_PATH = path.resolve(
   process.env.CRAFT_COMFORT_DB_PATH || path.join(DATA_DIR, 'craft_comfort.db')
 );
@@ -12,15 +21,22 @@ export const BACKUPS_DIR = path.resolve(
   process.env.CRAFT_COMFORT_BACKUPS_DIR || path.join(path.dirname(DB_PATH), 'backups')
 );
 
-for (const dir of [path.dirname(DB_PATH), BACKUPS_DIR]) {
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
+function ensureDirs(): void {
+  for (const dir of [path.dirname(DB_PATH), BACKUPS_DIR]) {
+    if (!fs.existsSync(dir)) {
+      try {
+        fs.mkdirSync(dir, { recursive: true });
+      } catch (err: any) {
+        console.warn('[Craft Comfort DB] Directory creation note:', dir, err?.message);
+      }
+    }
   }
 }
 
 let dbInstance: DatabaseSync | null = null;
 
 function openConnection(): DatabaseSync {
+  ensureDirs();
   const conn = new DatabaseSync(DB_PATH);
   conn.exec('PRAGMA journal_mode = WAL;');
   conn.exec('PRAGMA foreign_keys = ON;');

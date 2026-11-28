@@ -133,8 +133,22 @@ async function routeApiRequest(ctx: RequestContext): Promise<void> {
   sendJson(res, 404, { error: 'API route not found' });
 }
 
+let isServerlessInitialized = false;
+export async function ensureServerlessInitialized(): Promise<void> {
+  if (!isServerlessInitialized) {
+    try {
+      await runMigrations();
+      seedAdminFromEnvIfEmpty();
+      isServerlessInitialized = true;
+    } catch (err: any) {
+      console.error('[Craft Comfort API] Initialization error:', err?.message || err);
+    }
+  }
+}
+
 export async function handleApiRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
   applySecurityHeaders(res);
+  await ensureServerlessInitialized();
   try {
     const url = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`);
     const method = req.method || 'GET';
@@ -190,9 +204,12 @@ export async function initializeServerApp(): Promise<http.Server> {
   return server;
 }
 
-const isMainModule =
-  import.meta.url === `file:///${process.argv[1].replace(/\\/g, '/')}` ||
-  process.argv[1]?.endsWith('index.ts');
+const isMainModule = Boolean(
+  process.argv[1] &&
+  (import.meta.url === `file:///${process.argv[1].replace(/\\/g, '/')}` ||
+   process.argv[1].endsWith('index.ts') ||
+   process.argv[1].endsWith('server.ts'))
+);
 
 if (isMainModule) {
   initializeServerApp()
