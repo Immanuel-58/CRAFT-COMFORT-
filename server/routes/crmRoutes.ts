@@ -97,7 +97,7 @@ export async function handleCrmRoutes(ctx: RequestContext): Promise<boolean> {
   if (pathname === '/api/customers/export' && method === 'GET') {
     const user = requireAuth(ctx);
     const db = getDb();
-    const rows = db.prepare('SELECT * FROM customers WHERE deleted_at IS NULL ORDER BY name COLLATE NOCASE ASC').all();
+    const rows = db.prepare('SELECT * FROM customers WHERE deleted_at IS NULL ORDER BY lower(name) ASC').all();
     const customers = rows.map(mapCustomerRow);
     const headers = [
       'id',
@@ -202,8 +202,8 @@ export async function handleCrmRoutes(ctx: RequestContext): Promise<boolean> {
 
       const db = getDb();
       const sql = includeDeleted
-        ? 'SELECT * FROM customers ORDER BY name COLLATE NOCASE ASC'
-        : 'SELECT * FROM customers WHERE deleted_at IS NULL ORDER BY name COLLATE NOCASE ASC';
+        ? 'SELECT * FROM customers ORDER BY lower(name) ASC'
+        : 'SELECT * FROM customers WHERE deleted_at IS NULL ORDER BY lower(name) ASC';
 
       const rows = db.prepare(sql).all();
       let customers = rows.map(r => {

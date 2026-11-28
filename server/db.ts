@@ -42,13 +42,15 @@ export const BACKUPS_DIR = path.resolve(
 );
 
 export function toPostgresSql(sql: string): string {
+  // Strip SQLite-specific COLLATE NOCASE
+  const pgSql = sql.replace(/\bCOLLATE\s+NOCASE\b/gi, '');
   let paramIdx = 0;
   let inString = false;
   let result = '';
-  for (let i = 0; i < sql.length; i++) {
-    const char = sql[i];
+  for (let i = 0; i < pgSql.length; i++) {
+    const char = pgSql[i];
     if (char === "'") {
-      if (inString && sql[i + 1] === "'") {
+      if (inString && pgSql[i + 1] === "'") {
         result += "''";
         i++;
         continue;

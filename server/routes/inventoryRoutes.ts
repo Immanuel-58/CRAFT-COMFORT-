@@ -88,7 +88,7 @@ export async function handleInventoryRoutes(ctx: RequestContext): Promise<boolea
       const lowOnly = url.searchParams.get('lowStock') === 'true';
 
       const db = getDb();
-      const rows = db.prepare('SELECT * FROM inventory_items WHERE is_active = 1 ORDER BY item_name COLLATE NOCASE ASC').all();
+      const rows = db.prepare('SELECT * FROM inventory_items WHERE is_active = 1 ORDER BY lower(item_name) ASC').all();
       const allItems = rows.map(mapItemRow);
 
       let items = allItems;

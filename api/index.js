@@ -5454,13 +5454,14 @@ var BACKUPS_DIR = path2.resolve(
   process.env.CRAFT_COMFORT_BACKUPS_DIR || path2.join(path2.dirname(DB_PATH), "backups")
 );
 function toPostgresSql(sql) {
+  const pgSql = sql.replace(/\bCOLLATE\s+NOCASE\b/gi, "");
   let paramIdx = 0;
   let inString = false;
   let result = "";
-  for (let i = 0; i < sql.length; i++) {
-    const char = sql[i];
+  for (let i = 0; i < pgSql.length; i++) {
+    const char = pgSql[i];
     if (char === "'") {
-      if (inString && sql[i + 1] === "'") {
+      if (inString && pgSql[i + 1] === "'") {
         result += "''";
         i++;
         continue;
@@ -7832,7 +7833,7 @@ async function handleCrmRoutes(ctx) {
   if (pathname === "/api/customers/export" && method === "GET") {
     const user = requireAuth(ctx);
     const db = getDb();
-    const rows = db.prepare("SELECT * FROM customers WHERE deleted_at IS NULL ORDER BY name COLLATE NOCASE ASC").all();
+    const rows = db.prepare("SELECT * FROM customers WHERE deleted_at IS NULL ORDER BY lower(name) ASC").all();
     const customers = rows.map(mapCustomerRow);
     const headers = [
       "id",
@@ -7927,7 +7928,7 @@ async function handleCrmRoutes(ctx) {
       const category = (url.searchParams.get("category") || "all").trim();
       const includeDeleted = url.searchParams.get("includeDeleted") === "true" && user.role === "Administrator";
       const db = getDb();
-      const sql = includeDeleted ? "SELECT * FROM customers ORDER BY name COLLATE NOCASE ASC" : "SELECT * FROM customers WHERE deleted_at IS NULL ORDER BY name COLLATE NOCASE ASC";
+      const sql = includeDeleted ? "SELECT * FROM customers ORDER BY lower(name) ASC" : "SELECT * FROM customers WHERE deleted_at IS NULL ORDER BY lower(name) ASC";
       const rows = db.prepare(sql).all();
       let customers = rows.map((r) => {
         const c = mapCustomerRow(r);
@@ -9842,7 +9843,7 @@ async function handleInventoryRoutes(ctx) {
       const category = url.searchParams.get("category") || "all";
       const lowOnly = url.searchParams.get("lowStock") === "true";
       const db = getDb();
-      const rows = db.prepare("SELECT * FROM inventory_items WHERE is_active = 1 ORDER BY item_name COLLATE NOCASE ASC").all();
+      const rows = db.prepare("SELECT * FROM inventory_items WHERE is_active = 1 ORDER BY lower(item_name) ASC").all();
       const allItems = rows.map(mapItemRow);
       let items = allItems;
       if (category !== "all") items = items.filter((i) => i.category === category);
