@@ -4,6 +4,7 @@ import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { DatabaseSync, backup } from 'node:sqlite';
 import type { DocSequenceType } from './types.ts';
+import { POSTGRES_WORKER_CODE } from './postgresWorkerCode.ts';
 
 export interface DbStatement {
   all(...params: any[]): any[];
@@ -17,16 +18,19 @@ export interface DbClient {
   close?(): void;
 }
 
-const isProduction =
-  process.env.NODE_ENV === 'production' ||
-  Boolean(process.env.VERCEL) ||
-  Boolean(process.env.AWS_LAMBDA_FUNCTION_NAME);
+export function getDatabaseUrl(): string {
+  return (process.env.DATABASE_URL || process.env.SUPABASE_DB_URL || '').trim();
+}
 
-export const DATABASE_URL = (
-  process.env.DATABASE_URL ||
-  process.env.SUPABASE_DB_URL ||
-  ''
-).trim();
+export function isProductionEnv(): boolean {
+  return (
+    process.env.NODE_ENV === 'production' ||
+    Boolean(process.env.VERCEL) ||
+    Boolean(process.env.AWS_LAMBDA_FUNCTION_NAME)
+  );
+}
+
+export const DATABASE_URL = getDatabaseUrl();
 
 // Local SQLite paths (strictly for offline local dev / tests)
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -75,67 +79,7 @@ class PostgresSyncBridge implements DbClient {
     this.ctrl = new Int32Array(this.sab, 0, 4);
     this.dataBuf = new Uint8Array(this.sab, 16);
 
-    const workerScript = `
-const { workerData, parentPort } = require('node:worker_threads');
-const pg = require('pg');
-
-// Parse NUMERIC (OID 1700) as float to match SQLite numerical behavior
-pg.types.setTypeParser(1700, (val) => (val === null ? null : parseFloat(val)));
-
-const ctrl = new Int32Array(workerData.sab, 0, 4);
-const dataBuf = new Uint8Array(workerData.sab, 16);
-const decoder = new TextDecoder();
-const encoder = new TextEncoder();
-
-const pool = new pg.Pool({
-  connectionString: workerData.databaseUrl,
-  ssl: { rejectUnauthorized: false },
-  max: 10,
-  idleTimeoutMillis: 30000,
-  connectionTimeoutMillis: 10000,
-});
-
-parentPort.on('message', async (cmd) => {
-  if (cmd === 'query') {
-    try {
-      const len = ctrl[1];
-      const text = decoder.decode(dataBuf.subarray(0, len));
-      const req = JSON.parse(text);
-      
-      const result = await pool.query(req.sql, req.params);
-      const resPayload = JSON.stringify({
-        rows: result.rows || [],
-        rowCount: result.rowCount || 0,
-      });
-      const resBytes = encoder.encode(resPayload);
-      dataBuf.set(resBytes);
-      ctrl[1] = resBytes.length;
-      Atomics.store(ctrl, 0, 2); // 2 = success
-    } catch (err) {
-      const errBytes = encoder.encode(err?.message || String(err));
-      dataBuf.set(errBytes);
-      ctrl[1] = errBytes.length;
-      Atomics.store(ctrl, 0, 3); // 3 = error
-    } finally {
-      Atomics.notify(ctrl, 0, 1);
-    }
-  } else if (cmd === 'ping') {
-    try {
-      await pool.query('SELECT 1');
-      Atomics.store(ctrl, 0, 2);
-    } catch (err) {
-      const errBytes = encoder.encode(err?.message || String(err));
-      dataBuf.set(errBytes);
-      ctrl[1] = errBytes.length;
-      Atomics.store(ctrl, 0, 3);
-    } finally {
-      Atomics.notify(ctrl, 0, 1);
-    }
-  }
-});
-`;
-
-    this.worker = new Worker(workerScript, {
+    this.worker = new Worker(POSTGRES_WORKER_CODE, {
       eval: true,
       workerData: { sab: this.sab, databaseUrl },
     });
@@ -237,10 +181,11 @@ let activeDb: DbClient | null = null;
 let activeEngine: 'postgresql' | 'sqlite' | 'none' = 'none';
 
 function initDb(): DbClient {
+  const dbUrl = getDatabaseUrl();
   // 1. If DATABASE_URL is provided, ALWAYS use Supabase PostgreSQL
-  if (DATABASE_URL) {
+  if (dbUrl) {
     try {
-      const pgBridge = new PostgresSyncBridge(DATABASE_URL);
+      const pgBridge = new PostgresSyncBridge(dbUrl);
       activeEngine = 'postgresql';
       return pgBridge;
     } catch (err: any) {
@@ -250,7 +195,7 @@ function initDb(): DbClient {
   }
 
   // 2. In Production (Vercel / AWS Lambda), ephemeral SQLite fallback is strictly FORBIDDEN!
-  if (isProduction) {
+  if (isProductionEnv()) {
     activeEngine = 'none';
     throw new Error(
       '[Craft Comfort Production Security] Production database is not configured. ' +
@@ -295,7 +240,8 @@ export function getDatabaseHealth(): {
   engine: 'postgresql' | 'sqlite' | 'none';
   error?: string;
 } {
-  if (DATABASE_URL) {
+  const dbUrl = getDatabaseUrl();
+  if (dbUrl) {
     try {
       const db = getDb();
       if (db instanceof PostgresSyncBridge) {
@@ -308,7 +254,7 @@ export function getDatabaseHealth(): {
     }
   }
 
-  if (isProduction) {
+  if (isProductionEnv()) {
     return {
       connected: false,
       engine: 'postgresql',

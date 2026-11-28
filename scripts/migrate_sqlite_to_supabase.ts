@@ -134,6 +134,7 @@ async function runMigration() {
     // 6. Documents (Quotations & Invoices)
     console.log('6. Migrating documents...');
     const docRows = sqlite.prepare('SELECT * FROM documents').all() as any[];
+    // Pass 1: Insert without self-referential FKs
     for (const r of docRows) {
       await client.query(
         `INSERT INTO documents (
@@ -142,23 +143,31 @@ async function runMigration() {
            additional_charges, round_off, gst_details_json, status, revision_number,
            parent_document_id, converted_to_id, company_snapshot_json, data_json,
            created_by, deleted_at, created_at, updated_at
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, NULL, NULL, $16, $17, $18, $19, $20, $21)
          ON CONFLICT (id) DO UPDATE SET
            total_amount = EXCLUDED.total_amount,
            gst_amount = EXCLUDED.gst_amount,
            status = EXCLUDED.status,
            revision_number = EXCLUDED.revision_number,
-           converted_to_id = EXCLUDED.converted_to_id,
            data_json = EXCLUDED.data_json,
            updated_at = EXCLUDED.updated_at;`,
         [
           r.id, r.document_number, r.document_type, r.customer_id, r.customer_name,
           r.document_date, r.due_date, r.total_amount || 0, r.gst_amount || 0, r.discount_amount || 0,
           r.additional_charges || 0, r.round_off || 0, r.gst_details_json || '{}', r.status || 'Draft',
-          r.revision_number || 1, r.parent_document_id, r.converted_to_id, r.company_snapshot_json,
+          r.revision_number || 1, r.company_snapshot_json,
           r.data_json, r.created_by, r.deleted_at, r.created_at, r.updated_at
         ]
       );
+    }
+    // Pass 2: Link parent_document_id and converted_to_id
+    for (const r of docRows) {
+      if (r.parent_document_id || r.converted_to_id) {
+        await client.query(
+          `UPDATE documents SET parent_document_id = $1, converted_to_id = $2 WHERE id = $3`,
+          [r.parent_document_id || null, r.converted_to_id || null, r.id]
+        );
+      }
     }
     console.log(`✓ documents: ${docRows.length} rows migrated.`);
 
