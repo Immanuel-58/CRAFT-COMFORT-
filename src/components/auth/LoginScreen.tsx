@@ -6,8 +6,11 @@ import {
   Eye,
   EyeOff,
   AlertCircle,
+  CheckCircle2,
   Loader2,
   Building2,
+  KeyRound,
+  X,
 } from 'lucide-react';
 import { api } from '../../services/api';
 import type { AuthUser } from '../../types/auth';
@@ -26,6 +29,16 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ needsSetup, onAuthenti
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Emergency Admin Reset Modal State
+  const [showResetModal, setShowResetModal] = useState(false);
+  const [resetToken, setResetToken] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [resetLoading, setResetLoading] = useState(false);
+  const [resetError, setResetError] = useState<string | null>(null);
+  const [resetSuccess, setResetSuccess] = useState<string | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -70,6 +83,47 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ needsSetup, onAuthenti
     }
   };
 
+  const handleAdminReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setResetError(null);
+    setResetSuccess(null);
+
+    if (!resetToken.trim()) {
+      setResetError('Security reset token is required.');
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setResetError('Passwords do not match.');
+      return;
+    }
+    if (newPassword.length < 8) {
+      setResetError('Password must be at least 8 characters long.');
+      return;
+    }
+
+    setResetLoading(true);
+    try {
+      const res = await api.adminResetPassword({
+        resetToken: resetToken.trim(),
+        newPassword,
+      });
+      setResetSuccess(res.message);
+      setUsername(res.username || 'admin');
+      setPassword('');
+      setTimeout(() => {
+        setShowResetModal(false);
+        setResetSuccess(null);
+        setResetToken('');
+        setNewPassword('');
+        setConfirmNewPassword('');
+      }, 2500);
+    } catch (err: any) {
+      setResetError(err?.message || 'Password reset failed.');
+    } finally {
+      setResetLoading(false);
+    }
+  };
+
   return (
     <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center p-4 relative overflow-hidden">
       <div className="absolute inset-0 bg-[radial-gradient(circle_at_top_right,#1e3a8a_0%,transparent_45%),radial-gradient(circle_at_bottom_left,#0f172a_0%,transparent_60%)] pointer-events-none" />
@@ -98,7 +152,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ needsSetup, onAuthenti
             </span>
           </div>
 
-          <form onSubmit={handleSubmit} className="p-6 space-y-4">
+          <form onSubmit={handleSubmit} autoComplete="off" className="p-6 space-y-4">
             {needsSetup && (
               <div className="p-3 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-800 leading-relaxed">
                 No user accounts exist yet. Create the primary <strong>Administrator</strong> account
@@ -124,11 +178,11 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ needsSetup, onAuthenti
                 <UserIcon className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
-                  autoComplete="username"
+                  autoComplete="off"
                   required
                   value={username}
                   onChange={e => setUsername(e.target.value)}
-                  placeholder={needsSetup ? 'e.g. admin' : 'Enter username'}
+                  placeholder="Username"
                   className="w-full pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
               </div>
@@ -142,10 +196,11 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ needsSetup, onAuthenti
                   </label>
                   <input
                     type="text"
+                    autoComplete="off"
                     required
                     value={fullName}
                     onChange={e => setFullName(e.target.value)}
-                    placeholder="e.g. Managing Director"
+                    placeholder="Full name"
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
                   />
                 </div>
@@ -155,9 +210,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ needsSetup, onAuthenti
                   </label>
                   <input
                     type="email"
+                    autoComplete="off"
                     value={email}
                     onChange={e => setEmail(e.target.value)}
-                    placeholder="admin@craftcomfort.in"
+                    placeholder="Email address"
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
                   />
                 </div>
@@ -172,11 +228,11 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ needsSetup, onAuthenti
                 <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type={showPassword ? 'text' : 'password'}
-                  autoComplete={needsSetup ? 'new-password' : 'current-password'}
+                  autoComplete="new-password"
                   required
                   value={password}
                   onChange={e => setPassword(e.target.value)}
-                  placeholder={needsSetup ? 'Min 8 chars (letters & digits)' : 'Enter password'}
+                  placeholder="Password"
                   className="w-full pl-9 pr-10 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
                 <button
@@ -218,6 +274,23 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ needsSetup, onAuthenti
               {loading && <Loader2 className="w-4 h-4 animate-spin" />}
               {needsSetup ? 'Create Administrator & Continue' : 'Sign In to Platform'}
             </button>
+
+            {!needsSetup && (
+              <div className="pt-2 text-center">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowResetModal(true);
+                    setResetError(null);
+                    setResetSuccess(null);
+                  }}
+                  className="text-xs text-blue-600 hover:text-blue-800 hover:underline flex items-center justify-center gap-1 mx-auto"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>Administrator Emergency Password Reset</span>
+                </button>
+              </div>
+            )}
           </form>
         </div>
 
@@ -225,6 +298,118 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ needsSetup, onAuthenti
           Protected with Argon2id password hashing, HTTP-only session cookies &amp; CSRF defense.
         </p>
       </div>
+
+      {/* Emergency Admin Reset Modal */}
+      {showResetModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-md overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+            <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <KeyRound className="w-5 h-5 text-amber-400" />
+                <span className="font-semibold text-sm">Emergency Administrator Reset</span>
+              </div>
+              <button
+                onClick={() => setShowResetModal(false)}
+                className="text-slate-400 hover:text-white p-1 rounded-lg"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleAdminReset} autoComplete="off" className="p-6 space-y-4">
+              <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900 leading-relaxed">
+                This verification flow requires the secret <strong>ADMIN_RESET_TOKEN</strong> configured in your Vercel project environment variables.
+              </div>
+
+              {resetError && (
+                <div className="flex items-start gap-2.5 p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-700">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+                  <span>{resetError}</span>
+                </div>
+              )}
+
+              {resetSuccess && (
+                <div className="flex items-start gap-2.5 p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-800">
+                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600" />
+                  <span>{resetSuccess}</span>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Secret Reset Token (ADMIN_RESET_TOKEN)
+                </label>
+                <input
+                  type="password"
+                  autoComplete="off"
+                  required
+                  value={resetToken}
+                  onChange={e => setResetToken(e.target.value)}
+                  placeholder="Enter verification token"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  New Administrator Password
+                </label>
+                <div className="relative">
+                  <input
+                    type={showNewPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    required
+                    value={newPassword}
+                    onChange={e => setNewPassword(e.target.value)}
+                    placeholder="Min 8 chars (alphanumeric)"
+                    className="w-full pl-3 pr-10 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowNewPassword(v => !v)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-1"
+                  >
+                    {showNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Confirm New Password
+                </label>
+                <input
+                  type={showNewPassword ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  required
+                  value={confirmNewPassword}
+                  onChange={e => setConfirmNewPassword(e.target.value)}
+                  placeholder="Re-enter new password"
+                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2.5 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowResetModal(false)}
+                  className="px-4 py-2 border border-slate-300 rounded-lg text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={resetLoading}
+                  className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold rounded-lg shadow flex items-center gap-1.5 disabled:opacity-60"
+                >
+                  {resetLoading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>Verify Token &amp; Update Password</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

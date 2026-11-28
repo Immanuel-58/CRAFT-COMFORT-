@@ -231,6 +231,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ currentPassword, newPassword }),
     }),
+  adminResetPassword: (payload: { resetToken: string; newPassword: string }) =>
+    requestJson<{ ok: boolean; message: string; username: string }>('/api/auth/admin-reset', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   // Admin: Users
   listUsers: () => requestJson<AuthUser[]>('/api/users'),

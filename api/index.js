@@ -1610,6 +1610,53 @@ async function handleAuthRoutes(ctx) {
     sendJson(res, 201, { user, csrfToken: session.csrfToken });
     return true;
   }
+  if (pathname === "/api/auth/admin-reset" && method === "POST") {
+    if (!checkRateLimit(`admin-reset:${ip}`, 5, 15 * 60 * 1e3)) {
+      throw new HttpError(429, "Too many reset attempts from this address. Please wait 15 minutes.");
+    }
+    const envResetToken = (process.env.ADMIN_RESET_TOKEN || "").trim();
+    if (!envResetToken) {
+      throw new HttpError(403, "Administrator token reset is not configured on this server. Please configure ADMIN_RESET_TOKEN in project environment variables or use the local reset script.");
+    }
+    const body = await readJsonBody(req);
+    const providedToken = String(body.resetToken || "").trim();
+    const newPassword = String(body.newPassword || "");
+    if (!providedToken) {
+      throw new HttpError(400, "Security verification token is required.");
+    }
+    const tokenBuffer = Buffer.from(providedToken);
+    const secretBuffer = Buffer.from(envResetToken);
+    if (tokenBuffer.length !== secretBuffer.length || !crypto4.timingSafeEqual(tokenBuffer, secretBuffer)) {
+      logAudit(null, "admin_reset_invalid_token", "auth", null, {}, ip);
+      throw new HttpError(401, "Invalid security verification token.");
+    }
+    const strengthErr = validatePasswordStrength(newPassword);
+    if (strengthErr) {
+      throw new HttpError(400, strengthErr);
+    }
+    const db = getDb();
+    const adminUser = db.prepare("SELECT * FROM users WHERE role = 'Administrator' ORDER BY created_at ASC LIMIT 1").get();
+    if (!adminUser) {
+      throw new HttpError(404, "No administrator account found in database.");
+    }
+    const newHash = hashPassword(newPassword);
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    runInTransaction(() => {
+      db.prepare("UPDATE users SET password_hash = ?, failed_attempts = 0, locked_until = NULL, must_reset_password = 0, updated_at = ? WHERE id = ?").run(
+        newHash,
+        now,
+        adminUser.id
+      );
+      db.prepare("DELETE FROM sessions WHERE user_id = ?").run(adminUser.id);
+    });
+    logAudit(mapUserRow(adminUser), "admin_password_reset_via_token", "user", adminUser.id, { username: adminUser.username }, ip);
+    sendJson(res, 200, {
+      ok: true,
+      message: `Administrator password for @${adminUser.username} has been successfully reset. Please sign in with your new password.`,
+      username: adminUser.username
+    });
+    return true;
+  }
   if (pathname === "/api/auth/login" && method === "POST") {
     if (!checkRateLimit(`login:${ip}`, 15, 60 * 1e3)) {
       throw new HttpError(429, "Too many login attempts from this address. Please wait a minute.");
