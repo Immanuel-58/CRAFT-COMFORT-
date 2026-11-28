@@ -7,7 +7,7 @@
     "dev": "node scripts/dev.mjs",
     "dev:client": "vite",
     "dev:server": "node server/index.ts",
-    "build:api": "esbuild api/index.ts --bundle --platform=node --target=node22 --format=esm --outfile=api/index.js --external:node:* --external:pg",
+    "build:api": "esbuild server/serverlessHandler.ts --bundle --platform=node --target=node22 --format=esm --outfile=api/index.js --external:node:* --external:pg",
     "build": "tsc && vite build && npm run build:api",
     "start": "node server/index.ts",
     "preview": "vite preview"

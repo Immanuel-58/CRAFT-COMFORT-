@@ -4945,7 +4945,7 @@ if (isMainModule) {
   });
 }
 
-// api/index.ts
+// server/serverlessHandler.ts
 async function handler(req, res) {
   await handleApiRequest(req, res);
 }
