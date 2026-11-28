@@ -91,6 +91,7 @@ CREATE TABLE IF NOT EXISTS documents (
   customer_id TEXT REFERENCES customers(id) ON DELETE SET NULL,
   customer_name TEXT NOT NULL,
   document_date TEXT NOT NULL,
+  valid_until TEXT,
   due_date TEXT,
   total_amount NUMERIC(15,2) NOT NULL DEFAULT 0,
   gst_amount NUMERIC(15,2) NOT NULL DEFAULT 0,
@@ -113,6 +114,24 @@ CREATE INDEX IF NOT EXISTS idx_docs_type ON documents(document_type);
 CREATE INDEX IF NOT EXISTS idx_docs_customer ON documents(customer_id);
 CREATE INDEX IF NOT EXISTS idx_docs_status ON documents(status);
 CREATE INDEX IF NOT EXISTS idx_docs_parent ON documents(parent_document_id);
+
+-- 7. Document Revisions Table
+CREATE TABLE IF NOT EXISTS document_history (
+  id SERIAL PRIMARY KEY,
+  document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+  action TEXT NOT NULL,
+  previous_status TEXT,
+  new_status TEXT,
+  note TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_history_doc ON document_history(document_id);
+
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  version INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
 
 -- 7. Document Revisions Table
 CREATE TABLE IF NOT EXISTS document_revisions (

@@ -139,12 +139,13 @@ async function runMigration() {
       await client.query(
         `INSERT INTO documents (
            id, document_number, document_type, customer_id, customer_name,
-           document_date, due_date, total_amount, gst_amount, discount_amount,
+           document_date, valid_until, due_date, total_amount, gst_amount, discount_amount,
            additional_charges, round_off, gst_details_json, status, revision_number,
            parent_document_id, converted_to_id, company_snapshot_json, data_json,
            created_by, deleted_at, created_at, updated_at
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, NULL, NULL, $16, $17, $18, $19, $20, $21)
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, NULL, NULL, $17, $18, $19, $20, $21, $22)
          ON CONFLICT (id) DO UPDATE SET
+           valid_until = EXCLUDED.valid_until,
            total_amount = EXCLUDED.total_amount,
            gst_amount = EXCLUDED.gst_amount,
            status = EXCLUDED.status,
@@ -153,7 +154,7 @@ async function runMigration() {
            updated_at = EXCLUDED.updated_at;`,
         [
           r.id, r.document_number, r.document_type, r.customer_id, r.customer_name,
-          r.document_date, r.due_date, r.total_amount || 0, r.gst_amount || 0, r.discount_amount || 0,
+          r.document_date, r.valid_until || null, r.due_date, r.total_amount || 0, r.gst_amount || 0, r.discount_amount || 0,
           r.additional_charges || 0, r.round_off || 0, r.gst_details_json || '{}', r.status || 'Draft',
           r.revision_number || 1, r.company_snapshot_json,
           r.data_json, r.created_by, r.deleted_at, r.created_at, r.updated_at
