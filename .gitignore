@@ -1,0 +1,54 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Production Build Outputs
+dist/
+dist-ssr/
+build/
+*.local
+
+# Environment Variables & Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Database & Storage (Protect production SQLite & backups)
+*.db
+*.db-shm
+*.db-wal
+data/*.db
+data/*.db-shm
+data/*.db-wal
+data/backups/
+data/craft_comfort.db*
+data/craft_comfort_PROD_SAFETY_BACKUP_PRE_MIGRATION.db*
+
+# Vercel & Supabase Local Config
+.vercel
+.supabase
+supabase/.branches
+supabase/.temp
+
+# Logs & Debugging
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+*.log
+
+# Test Artifacts & Temporary Directories
+tests/tmp_*
+tests/tmp_run_*
+tests/tmp_edge_qa_*
+browser_evidence/
+browser_sandbox/
+
+# OS Metadata
+.DS_Store
+Thumbs.db
+Desktop.ini
