@@ -23,7 +23,37 @@ export const DOCUMENT_STATUSES: DocumentStatus[] = [
 
 export type DocumentPayload = QuotationData | TaxInvoiceData | AmcData;
 
+export type GstMode = 'exclusive' | 'inclusive' | 'none';
+
+export interface CustomSection {
+  id: string;
+  title: string;
+  content: string;
+  widthPercent?: number;
+  minHeightPx?: number;
+  placement?: 'before_table' | 'after_table' | 'before_signature';
+}
+
+export interface BoxStyle {
+  widthPercent?: number;
+  minHeightPx?: number;
+}
+
+export interface CustomColumn {
+  id: string;
+  label: string;
+  widthPx?: number;
+}
+
+export interface TableConfig {
+  columnLabels?: Record<string, string>;
+  columnWidths?: Record<string, number>;
+  customColumns?: CustomColumn[];
+  rowHeights?: Record<string, number>;
+}
+
 export interface GstSummaryDetails {
+  gstMode?: GstMode;
   isInterState?: boolean;
   gstRate?: number;
   subtotal?: number;
@@ -145,7 +175,7 @@ export const DOCUMENT_TYPES: Record<DocumentType, DocumentMeta> = {
   amc: {
     type: 'amc',
     title: 'AMC Offer & Agreement',
-    description: 'Commercial Proposal & Comprehensive Contract Terms',
+    description: 'Annual Maintenance Contract (AMC) Offer & Agreement',
     referenceFile: 'AMC Offer _ PATTABHI AGRO 2026 2.docx',
   },
 };

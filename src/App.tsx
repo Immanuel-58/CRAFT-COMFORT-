@@ -130,6 +130,32 @@ export const App: React.FC = () => {
   );
   const [isSaving, setIsSaving] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
+
+  const currentDocPayload =
+    activeType === 'quotation' ? quotation : activeType === 'invoice' ? invoice : amc;
+  const savedSnapshotJson = savedRecords[activeType]
+    ? JSON.stringify(savedRecords[activeType]!.data)
+    : null;
+  const hasUnsavedChanges = savedSnapshotJson
+    ? savedSnapshotJson !== JSON.stringify(currentDocPayload)
+    : Boolean(
+        activeType === 'quotation'
+          ? quotation.customer.name || quotation.equipmentItems.some(i => i.description)
+          : activeType === 'invoice'
+          ? invoice.billedTo.name || invoice.items.some(i => i.description)
+          : amc.customer.name
+      );
+
+  useEffect(() => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (hasUnsavedChanges && authUser) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [hasUnsavedChanges, authUser]);
   const [toast, setToast] = useState<{ text: string; kind: 'ok' | 'err' } | null>(null);
 
   const showToast = useCallback((text: string, kind: 'ok' | 'err' = 'ok') => {
@@ -399,13 +425,32 @@ export const App: React.FC = () => {
   const handleSaveDocument = async () => {
     const currentData =
       activeType === 'quotation' ? quotation : activeType === 'invoice' ? invoice : amc;
+    const docNum =
+      activeType === 'quotation'
+        ? quotation.quotationNumber
+        : activeType === 'invoice'
+        ? invoice.invoiceNumber
+        : amc.amcNumber;
+    if (!String(docNum || '').trim()) {
+      showToast('Document number is required before saving.', 'err');
+      return;
+    }
+
     const currentId = savedDocIds[activeType];
     const currentStatus = docStatuses[activeType];
+    const expectedUpdatedAt = savedRecords[activeType]?.updatedAt;
 
     setIsSaving(true);
     try {
       const savedRecord = currentId
-        ? await api.updateDocument(currentId, activeType, currentData, currentStatus)
+        ? await api.updateDocument(
+            currentId,
+            activeType,
+            currentData,
+            currentStatus,
+            undefined,
+            expectedUpdatedAt
+          )
         : await api.createDocument(activeType, currentData, currentStatus);
 
       if (activeType === 'quotation' && String(quotation.id).endsWith('-ref-sample')) {
@@ -429,6 +474,52 @@ export const App: React.FC = () => {
       showToast(`${savedRecord.documentNumber} saved (${savedRecord.status}).`);
     } catch (err: any) {
       showToast(err?.message || 'Failed to save document.', 'err');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleSaveAsNewDocument = async () => {
+    setIsSaving(true);
+    try {
+      const seq = await api.getNextDocumentNumber(activeType);
+      const nextNum = seq.documentNumber;
+      let nextData: any;
+      if (activeType === 'quotation') {
+        nextData = { ...quotation, id: `quot-${Date.now()}`, quotationNumber: nextNum, revisionNumber: 1 };
+        setQuotation(nextData);
+      } else if (activeType === 'invoice') {
+        nextData = { ...invoice, id: `inv-${Date.now()}`, invoiceNumber: nextNum };
+        setInvoice(nextData);
+      } else {
+        nextData = { ...amc, id: `amc-${Date.now()}`, amcNumber: nextNum };
+        setAmc(nextData);
+      }
+      const savedRecord = await api.createDocument(activeType, nextData, 'Draft');
+      setSavedDocIds(prev => ({ ...prev, [activeType]: savedRecord.id }));
+      setSavedRecords(prev => ({ ...prev, [activeType]: savedRecord }));
+      setDocStatuses(prev => ({ ...prev, [activeType]: savedRecord.status }));
+      setDocRevisions(prev => ({ ...prev, [activeType]: [] }));
+      await refreshDocumentsAndDashboard();
+      showToast(`Saved as new document: ${savedRecord.documentNumber}`);
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to save as new document.', 'err');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleDuplicateCurrentDocument = async () => {
+    const currentId = savedDocIds[activeType];
+    if (!currentId) return;
+    setIsSaving(true);
+    try {
+      const dup = await api.duplicateDocument(currentId);
+      await refreshDocumentsAndDashboard();
+      handleOpenSavedDocument(dup, 'split');
+      showToast(`Duplicated as ${dup.documentNumber}.`);
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to duplicate document.', 'err');
     } finally {
       setIsSaving(false);
     }
@@ -573,15 +664,18 @@ export const App: React.FC = () => {
   };
 
   const handleExportExcel = async () => {
-    if (activeType === 'amc') return;
     const effectiveCompany = savedRecords[activeType]?.companySnapshot || company;
     setIsExporting(true);
     try {
-      const { exportQuotationToExcel, exportInvoiceToExcel } = await import('./utils/excelExport');
+      const { exportQuotationToExcel, exportInvoiceToExcel, exportAmcToExcel } = await import(
+        './utils/excelExport'
+      );
       const filename =
         activeType === 'quotation'
           ? await exportQuotationToExcel(quotation, effectiveCompany)
-          : await exportInvoiceToExcel(invoice, effectiveCompany);
+          : activeType === 'invoice'
+          ? await exportInvoiceToExcel(invoice, effectiveCompany)
+          : await exportAmcToExcel(amc, effectiveCompany);
 
       const savedId = savedDocIds[activeType];
       if (savedId) {
@@ -594,6 +688,69 @@ export const App: React.FC = () => {
     } finally {
       setIsExporting(false);
     }
+  };
+
+  const handleExportWord = async () => {
+    const effectiveCompany = savedRecords[activeType]?.companySnapshot || company;
+    setIsExporting(true);
+    try {
+      const { exportQuotationToWord, exportInvoiceToWord, exportAmcToWord } = await import(
+        './utils/wordExport'
+      );
+      const filename =
+        activeType === 'quotation'
+          ? await exportQuotationToWord(quotation, effectiveCompany)
+          : activeType === 'invoice'
+          ? await exportInvoiceToWord(invoice, effectiveCompany)
+          : await exportAmcToWord(amc, effectiveCompany);
+
+      const savedId = savedDocIds[activeType];
+      if (savedId) {
+        await api.logDocumentHistory(savedId, 'exported_word', `Exported ${filename}`);
+        await refreshDocumentsAndDashboard();
+      }
+      showToast(`Word document downloaded: ${filename}`);
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to generate Word document.', 'err');
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  const handleExportPptx = async () => {
+    const effectiveCompany = savedRecords[activeType]?.companySnapshot || company;
+    setIsExporting(true);
+    try {
+      const { exportQuotationToPptx, exportInvoiceToPptx, exportAmcToPptx } = await import(
+        './utils/pptxExport'
+      );
+      const filename =
+        activeType === 'quotation'
+          ? await exportQuotationToPptx(quotation, effectiveCompany)
+          : activeType === 'invoice'
+          ? await exportInvoiceToPptx(invoice, effectiveCompany)
+          : await exportAmcToPptx(amc, effectiveCompany);
+
+      const savedId = savedDocIds[activeType];
+      if (savedId) {
+        await api.logDocumentHistory(savedId, 'exported_pptx', `Exported ${filename}`);
+        await refreshDocumentsAndDashboard();
+      }
+      showToast(`PowerPoint downloaded: ${filename}`);
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to generate PowerPoint presentation.', 'err');
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  const handlePrintDocument = () => {
+    if (viewMode === 'editor') {
+      setViewMode('split');
+      setTimeout(() => triggerPrint(), 120);
+      return;
+    }
+    triggerPrint();
   };
 
   const handleInvoiceFinanceUpdated = async (updatedInvoice: SavedDocumentRecord) => {
@@ -635,7 +792,7 @@ export const App: React.FC = () => {
   }
 
   return (
-    <div className="h-screen w-screen flex flex-col overflow-hidden bg-slate-100 font-sans">
+    <div className="h-screen w-screen flex flex-col overflow-hidden bg-slate-100 font-sans print-container-reset">
       <Navbar
         user={authUser}
         activeSection={activeSection}
@@ -717,8 +874,11 @@ export const App: React.FC = () => {
           savedRecord={savedRecords[activeType]}
           revisions={docRevisions[activeType]}
           docStatus={docStatuses[activeType]}
+          hasUnsavedChanges={hasUnsavedChanges}
           onStatusChange={status => setDocStatuses(prev => ({ ...prev, [activeType]: status }))}
           onSaveDocument={handleSaveDocument}
+          onSaveAsNewDocument={handleSaveAsNewDocument}
+          onDuplicateDocument={handleDuplicateCurrentDocument}
           onSaveRevision={handleSaveRevision}
           onLoadRevisionIntoEditor={handleLoadRevisionIntoEditor}
           onConvertToInvoice={() => {
@@ -732,8 +892,10 @@ export const App: React.FC = () => {
           }}
           onCreateAmcContractFromDoc={handleCreateAmcContractFromDoc}
           onDownloadPdf={handleDownloadPdf}
+          onExportWord={handleExportWord}
           onExportExcel={handleExportExcel}
-          onPrint={triggerPrint}
+          onExportPptx={handleExportPptx}
+          onPrint={handlePrintDocument}
           onLoadReference={handleLoadReferenceSample}
           onReset={handleResetCurrent}
           isSaving={isSaving}

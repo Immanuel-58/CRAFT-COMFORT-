@@ -3,9 +3,14 @@ import type { TaxInvoiceData, InvoiceProductItem } from '../../types/invoice';
 import type { CompanyProfile } from '../../types/company';
 import type { Customer } from '../../types/customer';
 import { CustomerSelector } from '../customers/CustomerSelector';
-import { Plus, Trash2, Copy } from 'lucide-react';
-import { calculateInvoiceTotals, formatIndianCurrency } from '../../utils/calculations';
+import { GstConfigPanel } from './GstConfigPanel';
+import { RowActionsBar } from './RowActionsBar';
+import { TableConfigBar } from './TableConfigBar';
+import { CustomSectionsEditor } from './CustomSectionsEditor';
+import { calculateInvoiceTotals } from '../../utils/calculations';
 import { numberToIndianWords } from '../../utils/numberToWords';
+import { deleteRowAt, duplicateRowAt, insertRowAt, moveRow } from '../../utils/tableOps';
+import { Plus, Copy } from 'lucide-react';
 
 interface TaxInvoiceEditorProps {
   data: TaxInvoiceData;
@@ -24,7 +29,8 @@ export const TaxInvoiceEditor: React.FC<TaxInvoiceEditorProps> = ({
   customers,
   onCustomerCreated,
 }) => {
-  const { subtotal, grandTotal } = calculateInvoiceTotals(data);
+  const totals = calculateInvoiceTotals(data);
+  const customCols = data.tableConfig?.customColumns || [];
 
   const handleSelectCustomer = (cust: Customer) => {
     const isDifferentState = Boolean(
@@ -83,6 +89,18 @@ export const TaxInvoiceEditor: React.FC<TaxInvoiceEditorProps> = ({
     });
   };
 
+  const makeBlankProductRow = (): InvoiceProductItem => ({
+    id: `item-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    sNo: data.items.length + 1,
+    description: '',
+    hsn: '84151010',
+    gstRate: data.defaultGstRate ?? 18,
+    uom: 'Nos',
+    quantity: 1,
+    rate: 0,
+    amount: 0,
+  });
+
   const updateProductItem = (id: string, field: keyof InvoiceProductItem, val: any) => {
     const updated = data.items.map(item => {
       if (item.id === id) {
@@ -99,42 +117,40 @@ export const TaxInvoiceEditor: React.FC<TaxInvoiceEditorProps> = ({
     onChange({ ...data, items: updated });
   };
 
-  const addProductItem = () => {
-    const newItem: InvoiceProductItem = {
-      id: `item-${Date.now()}`,
-      sNo: data.items.length + 1,
-      description: '',
-      hsn: '84151010',
-      gstRate: 18,
-      uom: 'Nos',
-      quantity: 1,
-      rate: 0,
-      amount: 0,
-    };
-    onChange({ ...data, items: [...data.items, newItem] });
-  };
-
-  const removeProductItem = (id: string) => {
-    if (data.items.length <= 1) return;
-    const filtered = data.items
-      .filter(item => item.id !== id)
-      .map((item, idx) => ({ ...item, sNo: idx + 1 }));
-    onChange({ ...data, items: filtered });
+  const updateItemCustomField = (id: string, colId: string, val: string) => {
+    onChange({
+      ...data,
+      items: data.items.map(item =>
+        item.id === id
+          ? { ...item, customFields: { ...(item.customFields || {}), [colId]: val } }
+          : item
+      ),
+    });
   };
 
   return (
-    <div className="space-y-6 text-sm text-slate-700">
+    <div className="space-y-5 text-sm text-slate-700">
       {/* Invoice Meta */}
-      <div className="bg-white p-4 rounded-lg border border-slate-200 shadow-sm">
-        <h3 className="font-semibold text-slate-900 mb-3">Invoice Details & Reference</h3>
-        <div className="grid grid-cols-3 gap-3">
+      <div className="bg-white p-4 rounded-lg border border-slate-200 shadow-sm space-y-3">
+        <h3 className="font-semibold text-slate-900">Invoice Heading, Reference & Dates</h3>
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+          <div className="col-span-2 sm:col-span-3">
+            <label className="block text-xs font-medium text-slate-600 mb-1">Document Heading</label>
+            <input
+              type="text"
+              value={data.documentTitle ?? 'Tax Invoice'}
+              onChange={e => onChange({ ...data, documentTitle: e.target.value })}
+              className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-sm font-bold text-slate-900"
+              placeholder="Tax Invoice"
+            />
+          </div>
           <div>
             <label className="block text-xs font-medium text-slate-600 mb-1">Invoice Number</label>
             <input
               type="text"
               value={data.invoiceNumber}
               onChange={e => onChange({ ...data, invoiceNumber: e.target.value })}
-              className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-sm focus:ring-2 focus:ring-blue-500 font-semibold"
+              className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-sm font-semibold"
               placeholder="01/CC/2026-27"
             />
           </div>
@@ -144,18 +160,8 @@ export const TaxInvoiceEditor: React.FC<TaxInvoiceEditorProps> = ({
               type="text"
               value={data.date}
               onChange={e => onChange({ ...data, date: e.target.value })}
-              className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-sm focus:ring-2 focus:ring-blue-500"
+              className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-sm"
               placeholder="DD-MM-YYYY"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1">PO Reference</label>
-            <input
-              type="text"
-              value={data.poReference}
-              onChange={e => onChange({ ...data, poReference: e.target.value })}
-              className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-sm focus:ring-2 focus:ring-blue-500"
-              placeholder="Customer PO number"
             />
           </div>
           <div>
@@ -164,32 +170,49 @@ export const TaxInvoiceEditor: React.FC<TaxInvoiceEditorProps> = ({
               type="date"
               value={data.dueDate || ''}
               onChange={e => onChange({ ...data, dueDate: e.target.value })}
-              className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-sm focus:ring-2 focus:ring-blue-500"
+              className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-sm"
             />
           </div>
-        </div>
-
-        {/* GST Type Selection */}
-        <div className="mt-3 pt-3 border-t border-slate-200 flex items-center justify-between">
-          <div>
-            <span className="text-xs font-medium text-slate-700">Tax Type:</span>
-            <span className="ml-2 text-xs font-bold text-blue-700">
-              {data.isInterState ? 'Inter-State (IGST)' : 'Intra-State (CGST + SGST)'}
-            </span>
-          </div>
-          <label className="inline-flex items-center gap-2 cursor-pointer text-xs font-medium text-slate-700">
+          <div className="col-span-2 sm:col-span-3">
+            <label className="block text-xs font-medium text-slate-600 mb-1">PO Reference / Work Order</label>
             <input
-              type="checkbox"
-              checked={data.isInterState}
-              onChange={e => onChange({ ...data, isInterState: e.target.checked })}
-              className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+              type="text"
+              value={data.poReference}
+              onChange={e => onChange({ ...data, poReference: e.target.value })}
+              className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-sm"
+              placeholder="Customer PO number"
             />
-            <span>Apply IGST (Inter-State Supply)</span>
-          </label>
+          </div>
         </div>
       </div>
 
-      {/* Billed To (Receiver) with Unified Directory Selector */}
+      {/* GST Configuration */}
+      <div className="bg-white p-4 rounded-lg border border-slate-200 shadow-sm space-y-3">
+        <h3 className="font-semibold text-slate-900">GST Calculation Mode & Tax Breakdown</h3>
+        <GstConfigPanel
+          gstMode={totals.gstMode}
+          onGstModeChange={mode => onChange({ ...data, gstMode: mode })}
+          gstRate={data.defaultGstRate ?? 18}
+          onGstRateChange={rate =>
+            onChange({
+              ...data,
+              defaultGstRate: rate,
+              items: data.items.map(it => ({ ...it, gstRate: rate })),
+            })
+          }
+          isInterState={Boolean(data.isInterState)}
+          onInterStateChange={isInterState => onChange({ ...data, isInterState })}
+          taxableAmount={totals.taxableAmount}
+          totalCgst={totals.totalCgst}
+          totalSgst={totals.totalSgst}
+          totalIgst={totals.totalIgst}
+          totalGst={totals.totalGst}
+          grandTotal={totals.grandTotal}
+          rateLabel="Apply Default GST Rate to All Rows (%)"
+        />
+      </div>
+
+      {/* Billed To (Receiver) */}
       <div className="bg-white p-4 rounded-lg border border-slate-200 shadow-sm">
         <div className="flex justify-between items-center mb-3">
           <h3 className="font-semibold text-slate-900">Details of Receiver / Billed to</h3>
@@ -230,16 +253,16 @@ export const TaxInvoiceEditor: React.FC<TaxInvoiceEditorProps> = ({
               value={data.billedTo.name}
               onChange={e => updateBilledTo('name', e.target.value)}
               className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-sm font-medium"
-              placeholder="Enter customer or company name (e.g. LFC, NFCL, Paytm)"
+              placeholder="Enter customer or company name"
             />
           </div>
           <div className="col-span-2">
-            <label className="block text-xs font-medium text-slate-600 mb-1">Billing Address</label>
+            <label className="block text-xs font-medium text-slate-600 mb-1">Billing Address (Resizable)</label>
             <textarea
               rows={2}
               value={data.billedTo.address}
               onChange={e => updateBilledTo('address', e.target.value)}
-              className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-sm"
+              className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-sm resize-y"
               placeholder="Customer registered billing address"
             />
           </div>
@@ -301,12 +324,12 @@ export const TaxInvoiceEditor: React.FC<TaxInvoiceEditorProps> = ({
             />
           </div>
           <div className="col-span-2">
-            <label className="block text-xs font-medium text-slate-600 mb-1">Shipping Address</label>
+            <label className="block text-xs font-medium text-slate-600 mb-1">Shipping Address (Resizable)</label>
             <textarea
               rows={2}
               value={data.shippedTo.address}
               onChange={e => updateShippedTo('address', e.target.value)}
-              className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-sm"
+              className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-sm resize-y"
               placeholder="Delivery destination address"
             />
           </div>
@@ -321,6 +344,16 @@ export const TaxInvoiceEditor: React.FC<TaxInvoiceEditorProps> = ({
             />
           </div>
           <div>
+            <label className="block text-xs font-medium text-slate-600 mb-1">State Code</label>
+            <input
+              type="text"
+              value={data.shippedTo.stateCode || ''}
+              onChange={e => updateShippedTo('stateCode', e.target.value)}
+              className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-sm"
+              placeholder="37"
+            />
+          </div>
+          <div className="col-span-2">
             <label className="block text-xs font-medium text-slate-600 mb-1">Consignee GSTIN</label>
             <input
               type="text"
@@ -333,51 +366,101 @@ export const TaxInvoiceEditor: React.FC<TaxInvoiceEditorProps> = ({
       </div>
 
       {/* Line Items */}
-      <div className="bg-white p-4 rounded-lg border border-slate-200 shadow-sm">
-        <div className="flex justify-between items-center mb-3">
+      <div className="bg-white p-4 rounded-lg border border-slate-200 shadow-sm space-y-3">
+        <div className="flex justify-between items-center">
           <div>
             <h3 className="font-semibold text-slate-900">Product & Supply Items</h3>
-            <p className="text-xs text-slate-500">Products with HSN and GST Rate</p>
+            <p className="text-xs text-slate-500">Multiline descriptions, per-item HSN/SAC & GST Rate</p>
           </div>
           <button
             type="button"
-            onClick={addProductItem}
+            onClick={() =>
+              onChange({
+                ...data,
+                items: insertRowAt(data.items, data.items.length, makeBlankProductRow()),
+              })
+            }
             className="inline-flex items-center gap-1 px-2.5 py-1 bg-blue-50 text-blue-700 hover:bg-blue-100 rounded text-xs font-medium transition"
           >
-            <Plus className="w-3.5 h-3.5" />
-            Add Product Row
+            <Plus className="w-3.5 h-3.5" /> Add Product Row
           </button>
         </div>
 
+        <TableConfigBar
+          title="Invoice Table Columns & Headings"
+          config={data.tableConfig || {}}
+          onChange={tableConfig => onChange({ ...data, tableConfig })}
+          editableColumns={[
+            { key: 'description', defaultLabel: 'Name of the Product' },
+            { key: 'hsn', defaultLabel: 'HSN/SAC', defaultWidthPx: 80 },
+            { key: 'gstRate', defaultLabel: 'GST Rate', defaultWidthPx: 64 },
+            { key: 'uom', defaultLabel: 'UOM', defaultWidthPx: 56 },
+            { key: 'qty', defaultLabel: 'Qty', defaultWidthPx: 56 },
+            { key: 'rate', defaultLabel: 'Rate', defaultWidthPx: 92 },
+            { key: 'amount', defaultLabel: 'Amount', defaultWidthPx: 108 },
+          ]}
+        />
+
         <div className="space-y-3">
           {data.items.map((item, index) => (
-            <div key={item.id} className="p-3 bg-slate-50 rounded border border-slate-200 relative">
+            <div key={item.id} className="p-3 bg-slate-50 rounded border border-slate-200">
               <div className="flex items-center justify-between mb-2">
                 <span className="text-xs font-bold text-slate-700">Item #{index + 1}</span>
-                {data.items.length > 1 && (
-                  <button
-                    type="button"
-                    onClick={() => removeProductItem(item.id)}
-                    className="text-red-500 hover:text-red-700 p-1"
-                    title="Remove item"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                )}
+                <RowActionsBar
+                  index={index}
+                  totalRows={data.items.length}
+                  onInsertAbove={() =>
+                    onChange({
+                      ...data,
+                      items: insertRowAt(data.items, index, makeBlankProductRow()),
+                    })
+                  }
+                  onInsertBelow={() =>
+                    onChange({
+                      ...data,
+                      items: insertRowAt(data.items, index + 1, makeBlankProductRow()),
+                    })
+                  }
+                  onDuplicate={() =>
+                    onChange({
+                      ...data,
+                      items: duplicateRowAt(data.items, index, 'item'),
+                    })
+                  }
+                  onMoveUp={() =>
+                    onChange({
+                      ...data,
+                      items: moveRow(data.items, index, -1),
+                    })
+                  }
+                  onMoveDown={() =>
+                    onChange({
+                      ...data,
+                      items: moveRow(data.items, index, 1),
+                    })
+                  }
+                  onDelete={() =>
+                    onChange({
+                      ...data,
+                      items: deleteRowAt(data.items, item.id, 1),
+                    })
+                  }
+                />
               </div>
+
               <div className="grid grid-cols-12 gap-2">
                 <div className="col-span-12">
-                  <label className="block text-[11px] font-medium text-slate-500">Product Description</label>
-                  <input
-                    type="text"
+                  <label className="block text-[11px] font-medium text-slate-500">Product Description (Multiline / Resizable)</label>
+                  <textarea
+                    rows={2}
                     value={item.description}
                     onChange={e => updateProductItem(item.id, 'description', e.target.value)}
-                    className="w-full px-2 py-1 border border-slate-300 rounded text-xs"
+                    className="w-full px-2 py-1 border border-slate-300 rounded text-xs resize-y leading-snug"
                     placeholder="Product or HVAC service description"
                   />
                 </div>
                 <div className="col-span-3">
-                  <label className="block text-[11px] font-medium text-slate-500">HSN Code</label>
+                  <label className="block text-[11px] font-medium text-slate-500">HSN / SAC</label>
                   <input
                     type="text"
                     value={item.hsn}
@@ -390,10 +473,13 @@ export const TaxInvoiceEditor: React.FC<TaxInvoiceEditorProps> = ({
                   <label className="block text-[11px] font-medium text-slate-500">GST %</label>
                   <input
                     type="number"
+                    min="0"
+                    max="100"
+                    step="0.1"
                     value={item.gstRate}
                     onChange={e => updateProductItem(item.id, 'gstRate', Number(e.target.value))}
                     className="w-full px-2 py-1 border border-slate-300 rounded text-xs text-center"
-                    placeholder="18"
+                    disabled={totals.gstMode === 'none'}
                   />
                 </div>
                 <div className="col-span-2">
@@ -410,7 +496,8 @@ export const TaxInvoiceEditor: React.FC<TaxInvoiceEditorProps> = ({
                   <label className="block text-[11px] font-medium text-slate-500">Qty</label>
                   <input
                     type="number"
-                    min="1"
+                    min="0"
+                    step="any"
                     value={item.quantity}
                     onChange={e => updateProductItem(item.id, 'quantity', Number(e.target.value))}
                     className="w-full px-2 py-1 border border-slate-300 rounded text-xs text-center font-semibold"
@@ -426,12 +513,24 @@ export const TaxInvoiceEditor: React.FC<TaxInvoiceEditorProps> = ({
                     placeholder="0"
                   />
                 </div>
+
+                {customCols.map(cc => (
+                  <div key={cc.id} className="col-span-6">
+                    <label className="block text-[11px] font-medium text-slate-500">{cc.label}</label>
+                    <input
+                      type="text"
+                      value={item.customFields?.[cc.id] || ''}
+                      onChange={e => updateItemCustomField(item.id, cc.id, e.target.value)}
+                      className="w-full px-2 py-1 border border-slate-300 rounded text-xs bg-white"
+                    />
+                  </div>
+                ))}
               </div>
             </div>
           ))}
         </div>
 
-        {/* Adjustments: Discount, Additional Charges, Round-Off */}
+        {/* Adjustments */}
         <div className="mt-4 pt-3 border-t border-slate-200 grid grid-cols-3 gap-3">
           <div>
             <label className="block text-[11px] font-medium text-slate-600 mb-1">Discount (₹)</label>
@@ -469,32 +568,119 @@ export const TaxInvoiceEditor: React.FC<TaxInvoiceEditorProps> = ({
             />
           </div>
         </div>
-
-        {/* Live Calculation Badge */}
-        <div className="mt-3 p-3 bg-blue-50 border border-blue-200 rounded flex justify-between items-center text-xs">
-          <div>
-            <span className="text-slate-600">Subtotal: </span>
-            <span className="font-bold text-slate-900">{formatIndianCurrency(subtotal)}</span>
-          </div>
-          <div>
-            <span className="text-slate-600">Total with GST: </span>
-            <span className="font-extrabold text-blue-900 text-sm">{formatIndianCurrency(grandTotal)}</span>
-          </div>
-        </div>
       </div>
 
-      {/* Amount in words & Stamp toggle */}
+      {/* Custom Sections */}
+      <CustomSectionsEditor
+        sections={data.customSections || []}
+        onChange={customSections => onChange({ ...data, customSections })}
+      />
+
+      {/* Payment Terms, Bank Details, Amount in words & Stamp toggle */}
       <div className="bg-white p-4 rounded-lg border border-slate-200 shadow-sm space-y-3">
+        <h3 className="font-semibold text-slate-900">Payment Terms, Bank Details & Signatory</h3>
+
         <div>
           <label className="block text-xs font-medium text-slate-600 mb-1">
-            Amount in Words (Auto-generated from Grand Total; can be overridden if needed)
+            Amount in Words (Auto-generated from Grand Total; can be overridden)
           </label>
           <input
             type="text"
-            value={data.amountInWords ?? numberToIndianWords(grandTotal)}
+            value={data.amountInWords ?? numberToIndianWords(totals.grandTotal)}
             onChange={e => onChange({ ...data, amountInWords: e.target.value })}
             className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-sm text-slate-800"
           />
+        </div>
+
+        <div>
+          <label className="block text-xs font-medium text-slate-600 mb-1">Payment Terms (Optional)</label>
+          <textarea
+            rows={2}
+            value={data.paymentTerms || ''}
+            onChange={e => onChange({ ...data, paymentTerms: e.target.value })}
+            className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-xs resize-y"
+            placeholder="e.g. 100% payment within 15 days of invoice date"
+          />
+        </div>
+
+        <div className="grid grid-cols-2 gap-3 pt-2 border-t border-slate-200">
+          <div>
+            <label className="block text-xs font-medium text-slate-600 mb-1">Bank Name (Override)</label>
+            <input
+              type="text"
+              value={data.customBankDetails?.bankName ?? company.bankDetails.bankName}
+              onChange={e =>
+                onChange({
+                  ...data,
+                  customBankDetails: { ...(data.customBankDetails || {}), bankName: e.target.value },
+                })
+              }
+              className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-xs"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-600 mb-1">Account Number (Override)</label>
+            <input
+              type="text"
+              value={data.customBankDetails?.accountNumber ?? company.bankDetails.accountNumber}
+              onChange={e =>
+                onChange({
+                  ...data,
+                  customBankDetails: { ...(data.customBankDetails || {}), accountNumber: e.target.value },
+                })
+              }
+              className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-xs font-mono"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-600 mb-1">IFSC Code (Override)</label>
+            <input
+              type="text"
+              value={data.customBankDetails?.ifscCode ?? company.bankDetails.ifscCode}
+              onChange={e =>
+                onChange({
+                  ...data,
+                  customBankDetails: { ...(data.customBankDetails || {}), ifscCode: e.target.value },
+                })
+              }
+              className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-xs font-mono"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-600 mb-1">Branch Address (Override)</label>
+            <input
+              type="text"
+              value={data.customBankDetails?.branchAddress ?? company.bankDetails.branchAddress}
+              onChange={e =>
+                onChange({
+                  ...data,
+                  customBankDetails: { ...(data.customBankDetails || {}), branchAddress: e.target.value },
+                })
+              }
+              className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-xs"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3 pt-2 border-t border-slate-200">
+          <div>
+            <label className="block text-xs font-medium text-slate-600 mb-1">Company Signatory Heading</label>
+            <input
+              type="text"
+              value={data.authorizedSignatoryText}
+              onChange={e => onChange({ ...data, authorizedSignatoryText: e.target.value })}
+              className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-xs"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-600 mb-1">Signatory Role Label</label>
+            <input
+              type="text"
+              value={data.signatoryRoleLabel ?? company.signatureDetails ?? 'Authorized Signatory'}
+              onChange={e => onChange({ ...data, signatoryRoleLabel: e.target.value })}
+              className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-xs"
+            />
+          </div>
         </div>
 
         <div className="pt-2 border-t border-slate-200">

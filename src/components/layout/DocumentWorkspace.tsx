@@ -41,6 +41,10 @@ import {
   GitBranch,
   X,
   Lock,
+  FileText,
+  Presentation,
+  Copy,
+  FilePlus2,
 } from 'lucide-react';
 
 interface DocumentWorkspaceProps {
@@ -62,8 +66,11 @@ interface DocumentWorkspaceProps {
   savedRecord: SavedDocumentRecord | null;
   revisions?: DocumentRevision[];
   docStatus: DocumentStatus;
+  hasUnsavedChanges?: boolean;
   onStatusChange: (status: DocumentStatus) => void;
   onSaveDocument: () => void;
+  onSaveAsNewDocument?: () => void;
+  onDuplicateDocument?: () => void;
   onSaveRevision?: (summary: string) => void;
   onLoadRevisionIntoEditor?: (rev: DocumentRevision) => void;
   onConvertToInvoice?: () => void;
@@ -71,7 +78,9 @@ interface DocumentWorkspaceProps {
   onOpenAdjustments?: () => void;
   onCreateAmcContractFromDoc?: () => void;
   onDownloadPdf: () => void;
+  onExportWord: () => void;
   onExportExcel: () => void;
+  onExportPptx: () => void;
   onPrint: () => void;
   onLoadReference: () => void;
   onReset: () => void;
@@ -100,8 +109,11 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({
   savedRecord,
   revisions = [],
   docStatus,
+  hasUnsavedChanges = false,
   onStatusChange,
   onSaveDocument,
+  onSaveAsNewDocument,
+  onDuplicateDocument,
   onSaveRevision,
   onLoadRevisionIntoEditor,
   onConvertToInvoice,
@@ -109,7 +121,9 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({
   onOpenAdjustments,
   onCreateAmcContractFromDoc,
   onDownloadPdf,
+  onExportWord,
   onExportExcel,
+  onExportPptx,
   onPrint,
   onLoadReference,
   onReset,
@@ -139,7 +153,7 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({
   };
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 bg-slate-100">
+    <div className="flex-1 flex flex-col min-h-0 bg-slate-100 print-container-reset">
       {/* Document Subheader / Action Toolbar */}
       <div className="bg-white border-b border-slate-200 px-4 py-2 flex flex-wrap items-center justify-between gap-2 no-print shadow-xs">
         <div className="flex items-center gap-2 flex-wrap">
@@ -252,7 +266,36 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({
           >
             <Save className="w-3.5 h-3.5" />
             <span>{isSaving ? 'Saving...' : savedDocId ? 'Update' : 'Save'}</span>
+            {hasUnsavedChanges && (
+              <span className="w-2 h-2 rounded-full bg-amber-300 ml-0.5" title="Unsaved changes" />
+            )}
           </button>
+
+          {savedDocId && onSaveAsNewDocument && (
+            <button
+              type="button"
+              onClick={onSaveAsNewDocument}
+              disabled={isSaving}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 text-xs font-semibold transition"
+              title="Save a copy as a brand-new document"
+            >
+              <FilePlus2 className="w-3.5 h-3.5" />
+              <span className="hidden xl:inline">Save As New</span>
+            </button>
+          )}
+
+          {savedDocId && onDuplicateDocument && (
+            <button
+              type="button"
+              onClick={onDuplicateDocument}
+              disabled={isSaving}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 text-xs font-semibold transition"
+              title="Duplicate document with a fresh sequence number"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              <span className="hidden xl:inline">Duplicate</span>
+            </button>
+          )}
 
           {savedDocId && onSaveRevision && (
             <button
@@ -325,18 +368,38 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({
             <span>PDF</span>
           </button>
 
-          {activeType !== 'amc' && (
-            <button
-              type="button"
-              onClick={onExportExcel}
-              disabled={isExporting}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 disabled:opacity-60 text-white text-xs font-bold shadow-xs transition"
-              title="Export Excel (.xlsx) with live formulas"
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5" />
-              <span>Excel</span>
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={onExportWord}
+            disabled={isExporting}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-sky-700 hover:bg-sky-800 disabled:opacity-60 text-white text-xs font-bold shadow-xs transition"
+            title="Download Editable Microsoft Word (.docx)"
+          >
+            <FileText className="w-3.5 h-3.5" />
+            <span>Word</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onExportExcel}
+            disabled={isExporting}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 disabled:opacity-60 text-white text-xs font-bold shadow-xs transition"
+            title="Export Excel (.xlsx) with live formulas"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5" />
+            <span>Excel</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onExportPptx}
+            disabled={isExporting}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-700 disabled:opacity-60 text-white text-xs font-bold shadow-xs transition"
+            title="Download Editable PowerPoint (.pptx)"
+          >
+            <Presentation className="w-3.5 h-3.5" />
+            <span>PPTX</span>
+          </button>
 
           <button
             type="button"
@@ -401,7 +464,7 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({
       </div>
 
       {/* Main Split Content Area */}
-      <div className="flex-1 flex overflow-hidden">
+      <div className="flex-1 flex overflow-hidden print-container-reset">
         {viewMode !== 'preview' && (
           <div
             className={`${
@@ -449,10 +512,10 @@ export const DocumentWorkspace: React.FC<DocumentWorkspaceProps> = ({
           <div
             className={`${
               viewMode === 'preview' ? 'w-full flex' : 'hidden lg:flex flex-1'
-            } bg-slate-300/70 overflow-auto p-6 justify-center items-start print:p-0 print:m-0 print:w-full print:bg-white`}
+            } bg-slate-300/70 overflow-auto p-6 justify-center items-start print-container-reset`}
           >
             <div
-              className="origin-top transition-transform duration-150 print:transform-none"
+              className="origin-top transition-transform duration-150 print-container-reset"
               style={{ transform: `scale(${zoomScale})` }}
             >
               {activeType === 'quotation' && (

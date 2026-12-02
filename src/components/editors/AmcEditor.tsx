@@ -3,8 +3,13 @@ import type { AmcData, AmcPriceItem } from '../../types/amc';
 import type { CompanyProfile } from '../../types/company';
 import type { Customer } from '../../types/customer';
 import { CustomerSelector } from '../customers/CustomerSelector';
+import { GstConfigPanel } from './GstConfigPanel';
+import { RowActionsBar } from './RowActionsBar';
+import { TableConfigBar } from './TableConfigBar';
+import { CustomSectionsEditor } from './CustomSectionsEditor';
 import { Plus, Trash2, ChevronDown, ChevronRight, RotateCcw } from 'lucide-react';
-import { calculateAmcTotals, formatIndianCurrency } from '../../utils/calculations';
+import { calculateAmcTotals } from '../../utils/calculations';
+import { deleteRowAt, duplicateRowAt, insertRowAt, moveRow } from '../../utils/tableOps';
 import {
   STANDARD_AMC_ABNORMAL_USAGE,
   STANDARD_AMC_EXCLUSIONS,
@@ -35,14 +40,6 @@ const ClauseListEditor: React.FC<ClauseListEditorProps> = ({ title, items, onUpd
     onUpdate(next);
   };
 
-  const handleAdd = () => {
-    onUpdate([...items, '']);
-  };
-
-  const handleRemove = (index: number) => {
-    onUpdate(items.filter((_, i) => i !== index));
-  };
-
   return (
     <div className="space-y-2 pt-2 border-t border-slate-200">
       <div className="flex items-center justify-between">
@@ -60,7 +57,7 @@ const ClauseListEditor: React.FC<ClauseListEditorProps> = ({ title, items, onUpd
           )}
           <button
             type="button"
-            onClick={handleAdd}
+            onClick={() => onUpdate([...items, ''])}
             className="inline-flex items-center gap-1 text-[11px] text-blue-600 hover:text-blue-800 font-semibold"
           >
             <Plus className="w-3 h-3" /> Add Clause
@@ -76,11 +73,11 @@ const ClauseListEditor: React.FC<ClauseListEditorProps> = ({ title, items, onUpd
               rows={2}
               value={clause}
               onChange={e => handleItemChange(idx, e.target.value)}
-              className="flex-1 px-2 py-1 border border-slate-300 rounded text-xs leading-snug"
+              className="flex-1 px-2 py-1 border border-slate-300 rounded text-xs leading-snug resize-y"
             />
             <button
               type="button"
-              onClick={() => handleRemove(idx)}
+              onClick={() => onUpdate(items.filter((_, i) => i !== idx))}
               className="text-red-500 hover:text-red-700 p-1 mt-1"
               title="Remove clause"
             >
@@ -101,15 +98,21 @@ export const AmcEditor: React.FC<AmcEditorProps> = ({
   customers,
   onCustomerCreated,
 }) => {
-  const { subtotal, gstRate, gstAmount, grandTotal } = calculateAmcTotals(data);
+  const totals = calculateAmcTotals(data);
   const [showAllClauses, setShowAllClauses] = useState(false);
+  const customCols = data.tableConfig?.customColumns || [];
 
   const handleSelectCustomer = (cust: Customer) => {
+    const isDifferentState = Boolean(
+      cust.stateCode && company.stateCode && cust.stateCode.trim() !== company.stateCode.trim()
+    );
     onChange({
       ...data,
       customerId: cust.id,
+      isInterState: isDifferentState,
       customer: {
         name: cust.name,
+        attention: cust.contactPerson || data.customer.attention || '',
         address: cust.shippingAddress || cust.billingAddress,
         phone: cust.phone,
         city: cust.city,
@@ -117,6 +120,7 @@ export const AmcEditor: React.FC<AmcEditorProps> = ({
         stateCode: cust.stateCode,
         gstin: cust.gstin,
       },
+      plantLocation: cust.shippingAddress || cust.billingAddress || data.plantLocation || '',
       customerSignatoryLabel: `On behalf of ${cust.name}`,
     });
   };
@@ -130,6 +134,20 @@ export const AmcEditor: React.FC<AmcEditorProps> = ({
       },
     });
   };
+
+  const makeBlankPricingRow = (): AmcPriceItem => ({
+    id: `amc-p-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    sNo: data.pricingItems.length + 1,
+    description: 'VRF Airconditioning Unit',
+    modelNumber: '',
+    hpCapacity: '',
+    typeOfContract: 'COMP',
+    pricePerUnit: 3600,
+    unitLabel: 'Per HP',
+    quantity: 10,
+    gstRate: data.gstRate ?? 18,
+    amount: 36000,
+  });
 
   const updatePricingItem = (id: string, field: keyof AmcPriceItem, val: any) => {
     const updated = data.pricingItems.map(item => {
@@ -147,33 +165,22 @@ export const AmcEditor: React.FC<AmcEditorProps> = ({
     onChange({ ...data, pricingItems: updated });
   };
 
-  const addPricingItem = () => {
-    const newItem: AmcPriceItem = {
-      id: `amc-p-${Date.now()}`,
-      sNo: data.pricingItems.length + 1,
-      description: 'VRF Airconditioning Unit',
-      typeOfContract: 'COMP',
-      pricePerUnit: 3600,
-      unitLabel: 'Per HP',
-      quantity: 10,
-      amount: 36000,
-    };
-    onChange({ ...data, pricingItems: [...data.pricingItems, newItem] });
-  };
-
-  const removePricingItem = (id: string) => {
-    if (data.pricingItems.length <= 1) return;
-    const filtered = data.pricingItems
-      .filter(item => item.id !== id)
-      .map((item, idx) => ({ ...item, sNo: idx + 1 }));
-    onChange({ ...data, pricingItems: filtered });
+  const updateCustomField = (id: string, colId: string, val: string) => {
+    onChange({
+      ...data,
+      pricingItems: data.pricingItems.map(item =>
+        item.id === id
+          ? { ...item, customFields: { ...(item.customFields || {}), [colId]: val } }
+          : item
+      ),
+    });
   };
 
   return (
-    <div className="space-y-6 text-sm text-slate-700">
-      {/* 1. Proposal Dates & Customer Info */}
-      <div className="bg-white p-4 rounded-lg border border-slate-200 shadow-sm">
-        <h3 className="font-semibold text-slate-900 mb-3">Commercial Offer & Customer Details (Page 1)</h3>
+    <div className="space-y-5 text-sm text-slate-700">
+      {/* 1. Headings, Dates & Customer Info */}
+      <div className="bg-white p-4 rounded-lg border border-slate-200 shadow-sm space-y-3">
+        <h3 className="font-semibold text-slate-900">AMC Headings, Offer & Customer Details (Page 1)</h3>
 
         <CustomerSelector
           customers={customers}
@@ -188,6 +195,7 @@ export const AmcEditor: React.FC<AmcEditorProps> = ({
             state: data.customer.state || 'Andhra Pradesh',
             stateCode: data.customer.stateCode || '37',
             gstin: data.customer.gstin || '',
+            contactPerson: data.customer.attention || '',
           }}
           onSelectCustomer={handleSelectCustomer}
           onClearCustomerLink={() => onChange({ ...data, customerId: undefined })}
@@ -195,13 +203,23 @@ export const AmcEditor: React.FC<AmcEditorProps> = ({
         />
 
         <div className="grid grid-cols-2 gap-3">
+          <div className="col-span-2">
+            <label className="block text-xs font-medium text-slate-600 mb-1">Page 1 Document Heading</label>
+            <input
+              type="text"
+              value={data.documentTitle ?? 'Annual Maintenance Contract (AMC)'}
+              onChange={e => onChange({ ...data, documentTitle: e.target.value })}
+              className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-sm font-bold text-slate-900"
+              placeholder="Annual Maintenance Contract (AMC)"
+            />
+          </div>
           <div>
             <label className="block text-xs font-medium text-slate-600 mb-1">AMC Reference Number</label>
             <input
               type="text"
               value={data.amcNumber || ''}
               onChange={e => onChange({ ...data, amcNumber: e.target.value })}
-              className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-sm font-semibold focus:ring-2 focus:ring-blue-500"
+              className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-sm font-semibold"
               placeholder="CC-AMC-26-27/001"
             />
           </div>
@@ -211,7 +229,7 @@ export const AmcEditor: React.FC<AmcEditorProps> = ({
               type="text"
               value={data.date}
               onChange={e => onChange({ ...data, date: e.target.value })}
-              className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-sm focus:ring-2 focus:ring-blue-500"
+              className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-sm"
               placeholder="DD-MM-YYYY"
             />
           </div>
@@ -222,7 +240,17 @@ export const AmcEditor: React.FC<AmcEditorProps> = ({
               value={data.customer.name}
               onChange={e => updateCustomer('name', e.target.value)}
               className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-sm font-medium"
-              placeholder="Enter customer or company name (e.g. LFC, NFCL, Paytm)"
+              placeholder="Enter customer or company name"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-600 mb-1">Contact Person</label>
+            <input
+              type="text"
+              value={data.customer.attention || ''}
+              onChange={e => updateCustomer('attention', e.target.value)}
+              className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-sm"
+              placeholder="Contact person name"
             />
           </div>
           <div>
@@ -245,14 +273,24 @@ export const AmcEditor: React.FC<AmcEditorProps> = ({
               placeholder="37XXXXXXXXXXXXX"
             />
           </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-600 mb-1">Plant / Site Location</label>
+            <input
+              type="text"
+              value={data.plantLocation || ''}
+              onChange={e => onChange({ ...data, plantLocation: e.target.value })}
+              className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-sm"
+              placeholder="Plant or site location"
+            />
+          </div>
           <div className="col-span-2">
-            <label className="block text-xs font-medium text-slate-600 mb-1">Customer Address / Plant Location</label>
+            <label className="block text-xs font-medium text-slate-600 mb-1">Customer Address (Resizable)</label>
             <textarea
               rows={2}
               value={data.customer.address}
               onChange={e => updateCustomer('address', e.target.value)}
-              className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-sm"
-              placeholder="Site / installation address"
+              className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-sm resize-y"
+              placeholder="Customer billing / site address"
             />
           </div>
           <div className="col-span-2">
@@ -265,62 +303,150 @@ export const AmcEditor: React.FC<AmcEditorProps> = ({
             />
           </div>
           <div className="col-span-2">
-            <label className="block text-xs font-medium text-slate-600 mb-1">Formal Letter Preamble Text</label>
+            <label className="block text-xs font-medium text-slate-600 mb-1">Contract Description / Preamble (Resizable)</label>
             <textarea
               rows={3}
               value={data.preamble}
               onChange={e => onChange({ ...data, preamble: e.target.value })}
-              className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-xs leading-relaxed"
+              className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-xs leading-relaxed resize-y"
             />
           </div>
         </div>
       </div>
 
+      {/* GST Configuration */}
+      <div className="bg-white p-4 rounded-lg border border-slate-200 shadow-sm space-y-3">
+        <h3 className="font-semibold text-slate-900">GST Options & Tax Breakdown</h3>
+        <GstConfigPanel
+          gstMode={totals.gstMode}
+          onGstModeChange={mode => onChange({ ...data, gstMode: mode })}
+          gstRate={data.gstRate ?? 18}
+          onGstRateChange={rate => onChange({ ...data, gstRate: rate })}
+          isInterState={Boolean(data.isInterState)}
+          onInterStateChange={isInterState => onChange({ ...data, isInterState })}
+          taxableAmount={totals.taxableAmount}
+          totalCgst={totals.totalCgst}
+          totalSgst={totals.totalSgst}
+          totalIgst={totals.totalIgst}
+          totalGst={totals.gstAmount}
+          grandTotal={totals.grandTotal}
+          rateLabel="AMC GST Rate (%)"
+        />
+      </div>
+
       {/* 2. Equipment & Capacity Pricing Table */}
-      <div className="bg-white p-4 rounded-lg border border-slate-200 shadow-sm">
-        <div className="flex justify-between items-center mb-3">
+      <div className="bg-white p-4 rounded-lg border border-slate-200 shadow-sm space-y-3">
+        <div className="flex justify-between items-center">
           <div>
-            <h3 className="font-semibold text-slate-900">AMC Pricing & HP Capacity</h3>
-            <p className="text-xs text-slate-500">Comprehensive (COMP) or Non-Comprehensive (NON-COMP)</p>
+            <h3 className="font-semibold text-slate-900">AMC Equipment & Pricing Table</h3>
+            <p className="text-xs text-slate-500">Model numbers, HP capacity, COMP/NON-COMP & custom columns</p>
           </div>
           <button
             type="button"
-            onClick={addPricingItem}
+            onClick={() =>
+              onChange({
+                ...data,
+                pricingItems: insertRowAt(data.pricingItems, data.pricingItems.length, makeBlankPricingRow()),
+              })
+            }
             className="inline-flex items-center gap-1 px-2.5 py-1 bg-blue-50 text-blue-700 hover:bg-blue-100 rounded text-xs font-medium transition"
           >
-            <Plus className="w-3.5 h-3.5" />
-            Add Row
+            <Plus className="w-3.5 h-3.5" /> Add Row
           </button>
         </div>
+
+        <TableConfigBar
+          title="AMC Table Columns & Headings"
+          config={data.tableConfig || {}}
+          onChange={tableConfig => onChange({ ...data, tableConfig })}
+          editableColumns={[
+            { key: 'description', defaultLabel: 'Product Description (ODU/IDU)' },
+            { key: 'typeOfContract', defaultLabel: 'Type of Contract', defaultWidthPx: 110 },
+            { key: 'pricePerUnit', defaultLabel: 'Price', defaultWidthPx: 96 },
+            { key: 'quantity', defaultLabel: 'Quantity', defaultWidthPx: 76 },
+            { key: 'amount', defaultLabel: 'Amount (₹)', defaultWidthPx: 112 },
+          ]}
+        />
 
         <div className="space-y-3">
           {data.pricingItems.map((item, index) => (
             <div key={item.id} className="p-3 bg-slate-50 rounded border border-slate-200">
               <div className="flex items-center justify-between mb-2">
                 <span className="text-xs font-bold text-slate-700">Equipment Row #{index + 1}</span>
-                {data.pricingItems.length > 1 && (
-                  <button
-                    type="button"
-                    onClick={() => removePricingItem(item.id)}
-                    className="text-red-500 hover:text-red-700 p-1"
-                    title="Remove row"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                )}
+                <RowActionsBar
+                  index={index}
+                  totalRows={data.pricingItems.length}
+                  onInsertAbove={() =>
+                    onChange({
+                      ...data,
+                      pricingItems: insertRowAt(data.pricingItems, index, makeBlankPricingRow()),
+                    })
+                  }
+                  onInsertBelow={() =>
+                    onChange({
+                      ...data,
+                      pricingItems: insertRowAt(data.pricingItems, index + 1, makeBlankPricingRow()),
+                    })
+                  }
+                  onDuplicate={() =>
+                    onChange({
+                      ...data,
+                      pricingItems: duplicateRowAt(data.pricingItems, index, 'amc-p'),
+                    })
+                  }
+                  onMoveUp={() =>
+                    onChange({
+                      ...data,
+                      pricingItems: moveRow(data.pricingItems, index, -1),
+                    })
+                  }
+                  onMoveDown={() =>
+                    onChange({
+                      ...data,
+                      pricingItems: moveRow(data.pricingItems, index, 1),
+                    })
+                  }
+                  onDelete={() =>
+                    onChange({
+                      ...data,
+                      pricingItems: deleteRowAt(data.pricingItems, item.id, 1),
+                    })
+                  }
+                />
               </div>
+
               <div className="grid grid-cols-12 gap-2">
-                <div className="col-span-6">
-                  <label className="block text-[11px] font-medium text-slate-500">Product / System Description</label>
-                  <input
-                    type="text"
+                <div className="col-span-12">
+                  <label className="block text-[11px] font-medium text-slate-500">Equipment Description (Multiline / Resizable)</label>
+                  <textarea
+                    rows={2}
                     value={item.description}
                     onChange={e => updatePricingItem(item.id, 'description', e.target.value)}
-                    className="w-full px-2 py-1 border border-slate-300 rounded text-xs"
-                    placeholder="e.g. 230 HP VRF System or Split AC Units"
+                    className="w-full px-2 py-1 border border-slate-300 rounded text-xs resize-y leading-snug"
+                    placeholder="e.g. VRF System / Cassette / Split AC Units"
                   />
                 </div>
-                <div className="col-span-3">
+                <div className="col-span-4">
+                  <label className="block text-[11px] font-medium text-slate-500">Model Number(s)</label>
+                  <input
+                    type="text"
+                    value={item.modelNumber || ''}
+                    onChange={e => updatePricingItem(item.id, 'modelNumber', e.target.value)}
+                    className="w-full px-2 py-1 border border-slate-300 rounded text-xs"
+                    placeholder="e.g. PUHY-P250YNW"
+                  />
+                </div>
+                <div className="col-span-4">
+                  <label className="block text-[11px] font-medium text-slate-500">HP / Capacity</label>
+                  <input
+                    type="text"
+                    value={item.hpCapacity || ''}
+                    onChange={e => updatePricingItem(item.id, 'hpCapacity', e.target.value)}
+                    className="w-full px-2 py-1 border border-slate-300 rounded text-xs"
+                    placeholder="e.g. 230 HP"
+                  />
+                </div>
+                <div className="col-span-4">
                   <label className="block text-[11px] font-medium text-slate-500">Contract Type</label>
                   <select
                     value={item.typeOfContract}
@@ -329,6 +455,7 @@ export const AmcEditor: React.FC<AmcEditorProps> = ({
                   >
                     <option value="COMP">COMP (Comprehensive)</option>
                     <option value="NON-COMP">NON-COMP (Non-Comprehensive)</option>
+                    <option value="SEMI-COMP">SEMI-COMP</option>
                   </select>
                 </div>
                 <div className="col-span-3">
@@ -338,11 +465,11 @@ export const AmcEditor: React.FC<AmcEditorProps> = ({
                     value={item.unitLabel}
                     onChange={e => updatePricingItem(item.id, 'unitLabel', e.target.value)}
                     className="w-full px-2 py-1 border border-slate-300 rounded text-xs"
-                    placeholder="Per HP / Per Unit"
+                    placeholder="Per HP"
                   />
                 </div>
-                <div className="col-span-4">
-                  <label className="block text-[11px] font-medium text-slate-500">Rate per Unit (₹)</label>
+                <div className="col-span-3">
+                  <label className="block text-[11px] font-medium text-slate-500">Price per HP/Unit (₹)</label>
                   <input
                     type="number"
                     value={item.pricePerUnit || ''}
@@ -351,77 +478,82 @@ export const AmcEditor: React.FC<AmcEditorProps> = ({
                     placeholder="0"
                   />
                 </div>
-                <div className="col-span-4">
-                  <label className="block text-[11px] font-medium text-slate-500">Quantity (e.g. HP / Units)</label>
+                <div className="col-span-3">
+                  <label className="block text-[11px] font-medium text-slate-500">Quantity</label>
                   <input
                     type="number"
+                    min="0"
+                    step="any"
                     value={item.quantity}
                     onChange={e => updatePricingItem(item.id, 'quantity', Number(e.target.value))}
                     className="w-full px-2 py-1 border border-slate-300 rounded text-xs text-center font-semibold"
                     placeholder="1"
                   />
                 </div>
-                <div className="col-span-4">
-                  <label className="block text-[11px] font-medium text-slate-500">Row Total (₹)</label>
+                <div className="col-span-3">
+                  <label className="block text-[11px] font-medium text-slate-500">Amount (₹)</label>
                   <div className="px-2 py-1 bg-white border border-slate-200 rounded text-xs text-right font-bold text-slate-900">
                     ₹{(Number(item.quantity) * Number(item.pricePerUnit)).toLocaleString('en-IN')}
                   </div>
                 </div>
+
+                {customCols.map(cc => (
+                  <div key={cc.id} className="col-span-6">
+                    <label className="block text-[11px] font-medium text-slate-500">{cc.label}</label>
+                    <input
+                      type="text"
+                      value={item.customFields?.[cc.id] || ''}
+                      onChange={e => updateCustomField(item.id, cc.id, e.target.value)}
+                      className="w-full px-2 py-1 border border-slate-300 rounded text-xs bg-white"
+                    />
+                  </div>
+                ))}
               </div>
             </div>
           ))}
         </div>
 
-        {/* GST Rate & Commercial Terms */}
-        <div className="grid grid-cols-3 gap-3 mt-3 pt-3 border-t border-slate-200">
-          <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1">GST Rate (%)</label>
-            <input
-              type="number"
-              value={data.gstRate}
-              onChange={e => onChange({ ...data, gstRate: Number(e.target.value) })}
-              className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-xs font-semibold"
-            />
-          </div>
-          <div className="col-span-2 flex items-end">
-            <div className="w-full p-2.5 bg-blue-50 border border-blue-200 rounded flex justify-between items-center text-xs">
-              <span>
-                Sub: <strong>{formatIndianCurrency(subtotal)}</strong> + GST ({gstRate}%):{' '}
-                <strong>{formatIndianCurrency(gstAmount)}</strong>
-              </span>
-              <span className="font-extrabold text-blue-900 text-sm">
-                Total: {formatIndianCurrency(grandTotal)}
-              </span>
-            </div>
-          </div>
-        </div>
-
         <div className="grid grid-cols-1 gap-3 mt-3">
           <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1">Commercial Payment Terms (Page 1)</label>
+            <label className="block text-xs font-medium text-slate-600 mb-1">Commercial Payment Terms (Page 1, Resizable)</label>
             <textarea
               rows={2}
               value={data.paymentTerms}
               onChange={e => onChange({ ...data, paymentTerms: e.target.value })}
-              className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-xs"
+              className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-xs resize-y"
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1">Pre-Inspection Note</label>
+            <label className="block text-xs font-medium text-slate-600 mb-1">Pre-Inspection Note (Resizable)</label>
             <textarea
               rows={2}
               value={data.inspectionNote}
               onChange={e => onChange({ ...data, inspectionNote: e.target.value })}
-              className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-xs"
+              className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-xs resize-y"
             />
           </div>
         </div>
       </div>
 
+      {/* Custom Sections */}
+      <CustomSectionsEditor
+        sections={data.customSections || []}
+        onChange={customSections => onChange({ ...data, customSections })}
+      />
+
       {/* 3. Agreement Dates, Schedule & Clauses (Pages 2+) */}
       <div className="bg-white p-4 rounded-lg border border-slate-200 shadow-sm space-y-3">
         <h3 className="font-semibold text-slate-900">Agreement Contract Schedule & Signature (Pages 2+)</h3>
         <div className="grid grid-cols-2 gap-3">
+          <div className="col-span-2">
+            <label className="block text-xs font-medium text-slate-600 mb-1">Agreement Page Heading</label>
+            <input
+              type="text"
+              value={data.agreementTitle ?? 'Annual Maintenance Contract'}
+              onChange={e => onChange({ ...data, agreementTitle: e.target.value })}
+              className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-sm font-bold"
+            />
+          </div>
           <div>
             <label className="block text-xs font-medium text-slate-600 mb-1">Agreement Made Date</label>
             <input
@@ -473,6 +605,24 @@ export const AmcEditor: React.FC<AmcEditorProps> = ({
               type="text"
               value={data.customerSignatoryLabel || 'On behalf of Customer'}
               onChange={e => onChange({ ...data, customerSignatoryLabel: e.target.value })}
+              className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-sm"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-600 mb-1">Company Signatory Heading</label>
+            <input
+              type="text"
+              value={data.authorizedSignatoryText ?? `For ${company.legalEntityName || company.name}`}
+              onChange={e => onChange({ ...data, authorizedSignatoryText: e.target.value })}
+              className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-sm"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-600 mb-1">Signatory Role Label</label>
+            <input
+              type="text"
+              value={data.signatoryRoleLabel ?? '(Authorized Signatory)'}
+              onChange={e => onChange({ ...data, signatoryRoleLabel: e.target.value })}
               className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-sm"
             />
           </div>
@@ -548,7 +698,7 @@ export const AmcEditor: React.FC<AmcEditorProps> = ({
                     rows={2}
                     value={data.terminationClause}
                     onChange={e => onChange({ ...data, terminationClause: e.target.value })}
-                    className="w-full px-2 py-1 border border-slate-300 rounded text-xs"
+                    className="w-full px-2 py-1 border border-slate-300 rounded text-xs resize-y"
                   />
                 </div>
                 <div>
@@ -557,7 +707,7 @@ export const AmcEditor: React.FC<AmcEditorProps> = ({
                     rows={2}
                     value={data.arbitrationClause}
                     onChange={e => onChange({ ...data, arbitrationClause: e.target.value })}
-                    className="w-full px-2 py-1 border border-slate-300 rounded text-xs"
+                    className="w-full px-2 py-1 border border-slate-300 rounded text-xs resize-y"
                   />
                 </div>
                 <div>
@@ -566,7 +716,7 @@ export const AmcEditor: React.FC<AmcEditorProps> = ({
                     rows={2}
                     value={data.termsOfPaymentClause}
                     onChange={e => onChange({ ...data, termsOfPaymentClause: e.target.value })}
-                    className="w-full px-2 py-1 border border-slate-300 rounded text-xs"
+                    className="w-full px-2 py-1 border border-slate-300 rounded text-xs resize-y"
                   />
                 </div>
               </div>
@@ -589,6 +739,20 @@ export const AmcEditor: React.FC<AmcEditorProps> = ({
               className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
             />
             <span>Show Craft Comfort Official Stamp on AMC Pages</span>
+          </label>
+          <label className="inline-flex items-center gap-2 cursor-pointer text-xs font-medium text-slate-700">
+            <input
+              type="checkbox"
+              checked={company.branding.showMitsubishiLogo}
+              onChange={e =>
+                onCompanyChange({
+                  ...company,
+                  branding: { ...company.branding, showMitsubishiLogo: e.target.checked },
+                })
+              }
+              className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+            />
+            <span>Include Mitsubishi Electric Brand Logo</span>
           </label>
         </div>
       </div>

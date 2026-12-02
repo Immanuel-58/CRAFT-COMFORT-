@@ -130,9 +130,6 @@ export function extractDocumentSummaryFields(
   if (documentType === 'quotation') {
     const q = data as QuotationData;
     const totals = calculateQuotationTotals(q);
-    const gstRate = Number(q.gstInclusiveRate) || 18;
-    const baseAmount = totals.totalAmount / (1 + gstRate / 100);
-    const gstAmount = totals.totalAmount - baseAmount;
 
     return {
       documentNumber: q.quotationNumber.trim(),
@@ -142,15 +139,20 @@ export function extractDocumentSummaryFields(
       validUntil: q.validUntil || null,
       dueDate: null,
       totalAmount: totals.totalAmount,
-      gstAmount: Number(gstAmount.toFixed(2)),
+      gstAmount: totals.totalGst,
       discountAmount: totals.discountAmount,
       additionalCharges: totals.additionalCharges,
       roundOff: totals.roundOff,
       gstDetails: {
-        gstRate,
-        gstInclusive: true,
-        subtotal: Number(totals.equipmentSubtotal.toFixed(2)),
-        totalGst: Number(gstAmount.toFixed(2)),
+        gstMode: totals.gstMode,
+        isInterState: totals.isInterState,
+        gstRate: totals.gstRate,
+        gstInclusive: totals.gstMode === 'inclusive',
+        subtotal: totals.taxableAmount,
+        cgstAmount: totals.totalCgst,
+        sgstAmount: totals.totalSgst,
+        igstAmount: totals.totalIgst,
+        totalGst: totals.totalGst,
       },
     };
   }
@@ -171,8 +173,10 @@ export function extractDocumentSummaryFields(
       additionalCharges: totals.additionalCharges,
       roundOff: totals.roundOff,
       gstDetails: {
+        gstMode: totals.gstMode,
         isInterState: inv.isInterState,
-        subtotal: Number(totals.subtotal.toFixed(2)),
+        gstInclusive: totals.gstMode === 'inclusive',
+        subtotal: Number(totals.taxableAmount.toFixed(2)),
         cgstAmount: Number(totals.totalCgst.toFixed(2)),
         sgstAmount: Number(totals.totalSgst.toFixed(2)),
         igstAmount: Number(totals.totalIgst.toFixed(2)),
@@ -196,8 +200,14 @@ export function extractDocumentSummaryFields(
     additionalCharges: 0,
     roundOff: 0,
     gstDetails: {
+      gstMode: amcTotals.gstMode,
+      isInterState: amcTotals.isInterState,
       gstRate: amcTotals.gstRate,
-      subtotal: Number(amcTotals.subtotal.toFixed(2)),
+      gstInclusive: amcTotals.gstMode === 'inclusive',
+      subtotal: Number(amcTotals.taxableAmount.toFixed(2)),
+      cgstAmount: Number(amcTotals.totalCgst.toFixed(2)),
+      sgstAmount: Number(amcTotals.totalSgst.toFixed(2)),
+      igstAmount: Number(amcTotals.totalIgst.toFixed(2)),
       totalGst: Number(amcTotals.gstAmount.toFixed(2)),
     },
   };
@@ -415,7 +425,8 @@ export const api = {
     documentType: DocumentType,
     data: DocumentPayload,
     status: DocumentStatus,
-    changeSummary?: string
+    changeSummary?: string,
+    expectedUpdatedAt?: string
   ) => {
     const summary = extractDocumentSummaryFields(documentType, data);
     return requestJson<SavedDocumentRecord>(`/api/documents/${encodeURIComponent(id)}`, {
@@ -425,6 +436,7 @@ export const api = {
         ...summary,
         status,
         changeSummary,
+        expectedUpdatedAt,
         data,
       }),
     });

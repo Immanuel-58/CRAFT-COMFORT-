@@ -1,25 +1,38 @@
 import { CustomerDetails } from './quotation';
+import type { BoxStyle, CustomSection, GstMode, TableConfig } from './documents';
 
 export interface AmcPriceItem {
   id: string;
   sNo: number;
   description: string;
+  modelNumber?: string;
+  hpCapacity?: string;
   typeOfContract: string; // e.g. "COMP" or "NON-COMP"
   pricePerUnit: number;
   unitLabel: string; // "Per HP"
   quantity: number;
+  gstRate?: number;
   amount: number;
+  customFields?: Record<string, string>;
 }
 
 export interface AmcData {
   id: string;
+  documentTitle?: string;
+  documentSubtitle?: string;
+  agreementTitle?: string;
+  agreementSubtitle?: string;
   amcNumber: string;
   date: string;
+  validTill: string;
   customerId?: string;
   customer: CustomerDetails;
+  plantLocation?: string;
   subject: string;
   preamble: string;
   pricingItems: AmcPriceItem[];
+  gstMode?: GstMode; // 'exclusive' | 'inclusive' | 'none'
+  isInterState?: boolean;
   gstRate: number; // 18%
   paymentTerms: string;
   inspectionNote: string;
@@ -27,7 +40,6 @@ export interface AmcData {
   // Agreement Contract Details (Pages 2+)
   agreementDate: string;
   effectiveFrom: string;
-  validTill: string;
   validityPeriodText: string;
   renewalNoticeDays: number;
   serviceFrequencyText: string;
@@ -40,7 +52,14 @@ export interface AmcData {
   arbitrationClause: string;
   arbitrationVenue: string;
   termsOfPaymentClause: string;
+  authorizedSignatoryText?: string;
+  signatoryRoleLabel?: string;
   customerSignatoryLabel?: string;
+  notes?: string;
+  customLabels?: Record<string, string>;
+  boxStyles?: Record<string, BoxStyle>;
+  tableConfig?: TableConfig;
+  customSections?: CustomSection[];
 }
 
 export type AmcContractStatus = 'Draft' | 'Active' | 'Pending Renewal' | 'Expired' | 'Cancelled';

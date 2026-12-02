@@ -83,11 +83,12 @@ CREATE TABLE IF NOT EXISTS customers (
 CREATE INDEX IF NOT EXISTS idx_customers_name ON customers(name);
 CREATE INDEX IF NOT EXISTS idx_customers_deleted ON customers(deleted_at);
 
--- 6. Documents Table (Quotations & Tax Invoices)
+-- 6. Documents Table (Quotations, Tax Invoices & AMC)
 CREATE TABLE IF NOT EXISTS documents (
   id TEXT PRIMARY KEY,
-  document_number TEXT NOT NULL UNIQUE,
-  document_type TEXT NOT NULL CHECK (document_type IN ('quotation', 'invoice')),
+  document_number TEXT NOT NULL,
+  document_type TEXT NOT NULL CHECK (document_type IN ('quotation', 'invoice', 'amc')),
+  UNIQUE(document_type, document_number),
   customer_id TEXT REFERENCES customers(id) ON DELETE SET NULL,
   customer_name TEXT NOT NULL,
   document_date TEXT NOT NULL,

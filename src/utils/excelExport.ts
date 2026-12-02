@@ -1,9 +1,14 @@
 import ExcelJS from 'exceljs';
 import type { QuotationData } from '../types/quotation';
 import type { TaxInvoiceData } from '../types/invoice';
+import type { AmcData } from '../types/amc';
 import type { CompanyProfile } from '../types/company';
 import type { BusinessReportData } from '../types/operations';
-import { calculateInvoiceTotals, calculateQuotationTotals } from './calculations';
+import {
+  calculateAmcTotals,
+  calculateInvoiceTotals,
+  calculateQuotationTotals,
+} from './calculations';
 import { numberToIndianWords } from './numberToWords';
 import { buildExportFilename } from './pdfExport';
 
@@ -336,9 +341,15 @@ export async function exportQuotationToExcel(
   // GST Notice Row
   const gstNoteRow = nextAfterEqTotal;
   ws.mergeCells(gstNoteRow, 1, gstNoteRow, 6);
-  ws.getRow(gstNoteRow).height = 15;
+  ws.getRow(gstNoteRow).height = 16;
   const gstCell = ws.getCell(gstNoteRow, 1);
-  gstCell.value = `(The quoted prices for the above equipment are inclusive of GST @ ${data.gstInclusiveRate || 18}%)`;
+  const qTotals = calculateQuotationTotals(data);
+  gstCell.value =
+    qTotals.gstMode === 'none'
+      ? '(Quoted prices are Without GST — Tax Not Applicable)'
+      : qTotals.gstMode === 'exclusive'
+      ? `(Quoted prices are Exclusive of GST @ ${qTotals.gstRate}% | Taxable: ₹${qTotals.taxableAmount.toFixed(2)} | GST: ₹${qTotals.totalGst.toFixed(2)} | Grand Total: ₹${qTotals.totalAmount.toFixed(2)})`
+      : `(Quoted prices are Inclusive of GST @ ${qTotals.gstRate}% | Taxable: ₹${qTotals.taxableAmount.toFixed(2)} | Included GST: ₹${qTotals.totalGst.toFixed(2)})`;
   gstCell.font = { size: 9.5, italic: true, name: 'Calibri' };
   gstCell.alignment = { vertical: 'middle', horizontal: 'right' };
 
@@ -1120,6 +1131,236 @@ export async function exportBusinessReportToExcel(
 
   const buffer = await wb.xlsx.writeBuffer();
   const filename = `CC-BUSINESS-REPORT-${new Date().toISOString().slice(0, 10)}.xlsx`;
+  downloadWorkbook(buffer, filename);
+  return filename;
+}
+
+export async function exportAmcToExcel(
+  data: AmcData,
+  company: CompanyProfile
+): Promise<string> {
+  const wb = new ExcelJS.Workbook();
+  wb.creator = company.name || 'CRAFT COMFORT';
+  wb.created = new Date();
+
+  const totals = calculateAmcTotals(data);
+  const ws = wb.addWorksheet('AMC Offer & Pricing', {
+    pageSetup: {
+      paperSize: 9,
+      orientation: 'portrait',
+      fitToPage: true,
+      fitToWidth: 1,
+      fitToHeight: 0,
+    },
+  });
+
+  ws.columns = [
+    { width: 8 },
+    { width: 42 },
+    { width: 16 },
+    { width: 16 },
+    { width: 12 },
+    { width: 18 },
+  ];
+
+  // Title Bar
+  ws.mergeCells('A1:F1');
+  const titleCell = ws.getCell('A1');
+  titleCell.value = (data.documentTitle || 'ANNUAL MAINTENANCE CONTRACT (AMC)').toUpperCase();
+  titleCell.font = { size: 14, bold: true, color: { argb: 'FFFFFFFF' }, name: 'Calibri' };
+  titleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1F4E78' } };
+  titleCell.alignment = { vertical: 'middle', horizontal: 'center' };
+  ws.getRow(1).height = 28;
+
+  ws.mergeCells('A2:F2');
+  const subCell = ws.getCell('A2');
+  subCell.value = `${company.legalEntityName || company.name} | ${company.address}`;
+  subCell.font = { size: 9.5, bold: true, name: 'Calibri' };
+  subCell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+  ws.getRow(2).height = 20;
+
+  // Customer & Meta
+  ws.mergeCells('A4:C7');
+  const custCell = ws.getCell('A4');
+  custCell.value =
+    `To: ${data.customer.name}\n` +
+    (data.customer.attention ? `Attn: ${data.customer.attention}\n` : '') +
+    `${data.customer.address || ''}\n` +
+    (data.customer.phone ? `Ph: ${data.customer.phone}  ` : '') +
+    (data.customer.gstin ? `GSTIN: ${data.customer.gstin}` : '');
+  custCell.alignment = { vertical: 'top', horizontal: 'left', wrapText: true };
+  custCell.font = { size: 10, name: 'Calibri' };
+
+  ws.getCell('D4').value = 'AMC Ref No:';
+  ws.getCell('E4').value = data.amcNumber;
+  ws.mergeCells('E4:F4');
+  ws.getCell('D5').value = 'Offer Date:';
+  ws.getCell('E5').value = data.date;
+  ws.mergeCells('E5:F5');
+  ws.getCell('D6').value = 'Effective From:';
+  ws.getCell('E6').value = data.effectiveFrom;
+  ws.mergeCells('E6:F6');
+  ws.getCell('D7').value = 'Valid Till:';
+  ws.getCell('E7').value = data.validTill;
+  ws.mergeCells('E7:F7');
+  applyBorderToRange(ws, 4, 7, 1, 6);
+
+  // Subject
+  ws.mergeCells('A9:F9');
+  ws.getCell('A9').value = `SUBJECT: ${data.subject}`;
+  ws.getCell('A9').font = { size: 10.5, bold: true, name: 'Calibri' };
+  ws.getCell('A9').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+  applyBorderToRange(ws, 9, 9, 1, 6);
+
+  // Pricing Table Header
+  const hdrRow = 11;
+  ws.getRow(hdrRow).height = 22;
+  const headers = [
+    'S. No.',
+    'Product Description (ODU/IDU)',
+    'Contract Type',
+    `Price (${data.pricingItems[0]?.unitLabel || 'Per HP'})`,
+    'Quantity',
+    'Amount (₹)',
+  ];
+  headers.forEach((h, i) => {
+    const c = ws.getCell(hdrRow, i + 1);
+    c.value = h;
+    c.font = { size: 10, bold: true, name: 'Calibri' };
+    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
+    c.alignment = { vertical: 'middle', horizontal: i === 1 ? 'left' : 'center' };
+  });
+  applyBorderToRange(ws, hdrRow, hdrRow, 1, 6);
+
+  const itemsStart = hdrRow + 1;
+  data.pricingItems.forEach((item, idx) => {
+    const r = itemsStart + idx;
+    const desc = [
+      item.description,
+      item.modelNumber ? `Model: ${item.modelNumber}` : '',
+      item.hpCapacity ? `Capacity: ${item.hpCapacity}` : '',
+    ]
+      .filter(Boolean)
+      .join(' | ');
+    ws.getRow(r).height = Math.max(20, Math.ceil(desc.length / 42) * 14);
+    ws.getCell(r, 1).value = item.sNo || idx + 1;
+    ws.getCell(r, 1).alignment = { vertical: 'middle', horizontal: 'center' };
+    ws.getCell(r, 2).value = desc;
+    ws.getCell(r, 2).alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
+    ws.getCell(r, 3).value = item.typeOfContract;
+    ws.getCell(r, 3).alignment = { vertical: 'middle', horizontal: 'center' };
+    ws.getCell(r, 4).value = Number(item.pricePerUnit) || 0;
+    ws.getCell(r, 4).numFmt = '#,##0.00';
+    ws.getCell(r, 4).alignment = { vertical: 'middle', horizontal: 'right' };
+    ws.getCell(r, 5).value = Number(item.quantity) || 0;
+    ws.getCell(r, 5).alignment = { vertical: 'middle', horizontal: 'center' };
+    ws.getCell(r, 6).value = {
+      formula: `D${r}*E${r}`,
+      result: (Number(item.pricePerUnit) || 0) * (Number(item.quantity) || 0),
+    };
+    ws.getCell(r, 6).numFmt = '#,##0.00';
+    ws.getCell(r, 6).alignment = { vertical: 'middle', horizontal: 'right' };
+    applyBorderToRange(ws, r, r, 1, 6);
+  });
+
+  const itemsEnd = itemsStart + Math.max(0, data.pricingItems.length - 1);
+  const subRow = itemsEnd + 1;
+  ws.mergeCells(subRow, 1, subRow, 5);
+  ws.getCell(subRow, 1).value =
+    totals.gstMode === 'inclusive'
+      ? 'Subtotal (Inclusive of GST):'
+      : totals.gstMode === 'none'
+      ? 'Total Amount:'
+      : 'Taxable Amount:';
+  ws.getCell(subRow, 1).font = { bold: true, name: 'Calibri' };
+  ws.getCell(subRow, 1).alignment = { vertical: 'middle', horizontal: 'right' };
+  ws.getCell(subRow, 6).value = { formula: `SUM(F${itemsStart}:F${itemsEnd})`, result: totals.subtotal };
+  ws.getCell(subRow, 6).numFmt = '#,##0.00';
+  ws.getCell(subRow, 6).font = { bold: true, name: 'Calibri' };
+  ws.getCell(subRow, 6).alignment = { vertical: 'middle', horizontal: 'right' };
+  applyBorderToRange(ws, subRow, subRow, 1, 6);
+
+  let nextRow = subRow + 1;
+  if (totals.gstMode === 'inclusive') {
+    ws.mergeCells(nextRow, 1, nextRow, 5);
+    ws.getCell(nextRow, 1).value = 'Taxable Value (Excl. GST):';
+    ws.getCell(nextRow, 1).alignment = { vertical: 'middle', horizontal: 'right' };
+    ws.getCell(nextRow, 6).value = totals.taxableAmount;
+    ws.getCell(nextRow, 6).numFmt = '#,##0.00';
+    ws.getCell(nextRow, 6).alignment = { vertical: 'middle', horizontal: 'right' };
+    applyBorderToRange(ws, nextRow, nextRow, 1, 6);
+    nextRow++;
+  }
+
+  const gstRow = nextRow;
+  ws.mergeCells(gstRow, 1, gstRow, 5);
+  ws.getCell(gstRow, 1).value =
+    totals.gstMode === 'none'
+      ? 'Tax Treatment (Without GST):'
+      : totals.gstMode === 'inclusive'
+      ? `Included GST @ ${totals.gstRate}%:`
+      : `GST @ ${totals.gstRate}%:`;
+  ws.getCell(gstRow, 1).alignment = { vertical: 'middle', horizontal: 'right' };
+  ws.getCell(gstRow, 6).value =
+    totals.gstMode === 'exclusive'
+      ? { formula: `F${subRow}*${totals.gstRate / 100}`, result: totals.gstAmount }
+      : totals.gstAmount;
+  ws.getCell(gstRow, 6).numFmt = '#,##0.00';
+  ws.getCell(gstRow, 6).alignment = { vertical: 'middle', horizontal: 'right' };
+  applyBorderToRange(ws, gstRow, gstRow, 1, 6);
+
+  const grandRow = gstRow + 1;
+  ws.mergeCells(grandRow, 1, grandRow, 5);
+  ws.getCell(grandRow, 1).value = 'Grand Total:';
+  ws.getCell(grandRow, 1).font = { size: 11, bold: true, name: 'Calibri' };
+  ws.getCell(grandRow, 1).alignment = { vertical: 'middle', horizontal: 'right' };
+  ws.getCell(grandRow, 6).value =
+    totals.gstMode === 'exclusive'
+      ? { formula: `F${subRow}+F${gstRow}`, result: totals.grandTotal }
+      : { formula: `F${subRow}`, result: totals.grandTotal };
+  ws.getCell(grandRow, 6).numFmt = '₹#,##0.00';
+  ws.getCell(grandRow, 6).font = { size: 11, bold: true, name: 'Calibri' };
+  ws.getCell(grandRow, 6).alignment = { vertical: 'middle', horizontal: 'right' };
+  applyBorderToRange(ws, grandRow, grandRow, 1, 6);
+
+  // Payment Terms & Signatory
+  const termsRow = grandRow + 2;
+  ws.mergeCells(termsRow, 1, termsRow, 6);
+  ws.getCell(termsRow, 1).value = `Payment Terms: ${data.paymentTerms}`;
+  ws.getCell(termsRow, 1).alignment = { wrapText: true, vertical: 'middle' };
+
+  if (company.branding.showStamp && company.branding.stampImageUrl) {
+    const stampImg = await fetchImageBase64(company.branding.stampImageUrl);
+    if (stampImg) {
+      const imgId = wb.addImage({ base64: stampImg.base64, extension: stampImg.extension });
+      ws.addImage(imgId, {
+        tl: { col: 4.5, row: termsRow + 1.5 },
+        ext: { width: 70, height: 70 },
+      });
+    }
+  }
+
+  // Second worksheet: Agreement & Terms
+  const wsTerms = wb.addWorksheet('Agreement & Terms');
+  wsTerms.columns = [{ width: 24 }, { width: 80 }];
+  wsTerms.addRow(['Section', 'Contract Clause / Details']).font = { bold: true };
+  wsTerms.addRow(['Agreement Date', data.agreementDate || data.date]);
+  wsTerms.addRow(['Effective Period', `${data.effectiveFrom} to ${data.validTill}`]);
+  wsTerms.addRow(['Maintenance Schedule', data.serviceFrequencyText]);
+  wsTerms.addRow(['Business Hours', data.businessHoursText]);
+  data.scopeOfWork.forEach((s, i) => wsTerms.addRow([`Scope of Work #${i + 1}`, s]));
+  data.exclusions.forEach((e, i) => wsTerms.addRow([`Exclusion #${i + 1}`, e]));
+  data.abnormalUsageTerms.forEach((a, i) => wsTerms.addRow([`Abnormal Usage #${i + 1}`, a]));
+  data.limitationOfLiabilityTerms.forEach((l, i) => wsTerms.addRow([`Liability #${i + 1}`, l]));
+  wsTerms.addRow(['Termination', data.terminationClause]);
+  wsTerms.addRow(['Arbitration', `${data.arbitrationClause} (Venue: ${data.arbitrationVenue})`]);
+  wsTerms.addRow(['Terms of Payment', data.termsOfPaymentClause]);
+  wsTerms.eachRow(row => {
+    row.getCell(2).alignment = { wrapText: true, vertical: 'top' };
+  });
+
+  const buffer = await wb.xlsx.writeBuffer();
+  const filename = buildExportFilename('amc', data.amcNumber, 'xlsx');
   downloadWorkbook(buffer, filename);
   return filename;
 }

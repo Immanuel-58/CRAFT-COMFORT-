@@ -1,11 +1,16 @@
+import type { BoxStyle, CustomSection, GstMode, TableConfig } from './documents';
+
 export interface QuotationEquipmentItem {
   id: string;
   sNo: number;
   description: string;
+  hsn?: string;
+  gstRate?: number;
   quantity: number;
   price: number;
   specialPrice: number;
   amount: number;
+  customFields?: Record<string, string>;
 }
 
 export interface QuotationInstallationItem {
@@ -15,6 +20,7 @@ export interface QuotationInstallationItem {
   rate: number;
   unit: string;
   remarks: string;
+  customFields?: Record<string, string>;
 }
 
 export interface CustomerDetails {
@@ -30,6 +36,7 @@ export interface CustomerDetails {
 
 export interface QuotationData {
   id: string;
+  documentTitle?: string;
   quotationNumber: string;
   date: string;
   validUntil?: string;
@@ -39,6 +46,8 @@ export interface QuotationData {
   customer: CustomerDetails;
   introText: string;
   equipmentItems: QuotationEquipmentItem[];
+  gstMode?: GstMode;
+  isInterState?: boolean;
   gstInclusiveRate: number; // default 18
   discountAmount?: number;
   additionalCharges?: number;
@@ -47,6 +56,13 @@ export interface QuotationData {
   installationItems: QuotationInstallationItem[];
   stockAvailability: string;
   authorizedSignatoryText: string;
+  signatoryRoleLabel?: string;
   bankNote: string;
   standardTerms: string[];
+  notes?: string;
+  customLabels?: Record<string, string>;
+  boxStyles?: Record<string, BoxStyle>;
+  tableConfig?: TableConfig;
+  installationTableConfig?: TableConfig;
+  customSections?: CustomSection[];
 }

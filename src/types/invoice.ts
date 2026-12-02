@@ -1,4 +1,5 @@
 import type { CustomerDetails } from './quotation';
+import type { BoxStyle, CustomSection, GstMode, TableConfig } from './documents';
 
 export interface InvoiceProductItem {
   id: string;
@@ -10,6 +11,7 @@ export interface InvoiceProductItem {
   quantity: number;
   rate: number;
   amount: number;
+  customFields?: Record<string, string>;
 }
 
 export interface HsnTaxSummaryRow {
@@ -97,10 +99,13 @@ export interface AdjustmentNote {
 
 export interface TaxInvoiceData {
   id: string;
+  documentTitle?: string;
   invoiceNumber: string;
   date: string;
   dueDate?: string;
   poReference: string;
+  gstMode?: GstMode; // 'exclusive' | 'inclusive' | 'none'
+  defaultGstRate?: number;
   isInterState: boolean; // false = CGST + SGST, true = IGST
   customerId?: string;
   parentQuotationId?: string;
@@ -111,6 +116,19 @@ export interface TaxInvoiceData {
   additionalCharges?: number;
   roundOff?: number;
   amountInWords?: string; // computed if empty
+  paymentTerms?: string;
+  customBankDetails?: {
+    bankName?: string;
+    accountNumber?: string;
+    ifscCode?: string;
+    branchAddress?: string;
+  };
   customBankNote?: string;
   authorizedSignatoryText: string;
+  signatoryRoleLabel?: string;
+  notes?: string;
+  customLabels?: Record<string, string>;
+  boxStyles?: Record<string, BoxStyle>;
+  tableConfig?: TableConfig;
+  customSections?: CustomSection[];
 }

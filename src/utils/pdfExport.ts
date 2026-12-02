@@ -21,7 +21,7 @@ const SAFE_PAGE_CONTENT_PX = 1086; // Leaves ~36px bottom buffer for page number
 export function buildExportFilename(
   docType: DocumentType,
   documentNumber: string,
-  extension: 'pdf' | 'xlsx'
+  extension: 'pdf' | 'xlsx' | 'docx' | 'pptx'
 ): string {
   const typeTag =
     docType === 'quotation' ? 'QUOTATION' : docType === 'invoice' ? 'INVOICE' : 'AMC';

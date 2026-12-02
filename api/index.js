@@ -5812,7 +5812,7 @@ var DEFAULT_COMPANY_JSON = JSON.stringify({
   pan: "",
   state: "Andhra Pradesh",
   stateCode: "37",
-  documentFooter: "Prepared by Craft Comfort HVAC Team",
+  documentFooter: "",
   signatureDetails: "Authorized Signatory",
   bankDetails: {
     beneficiaryName: "CRAFT COMFORT",
@@ -8626,6 +8626,12 @@ async function handleDocumentRoutes(ctx) {
       const existing = db.prepare("SELECT * FROM documents WHERE id = ? AND deleted_at IS NULL").get(id);
       if (!existing) throw new HttpError(404, "Document not found");
       const body = await readJsonBody(req);
+      if (body.expectedUpdatedAt && String(body.expectedUpdatedAt) !== String(existing.updated_at)) {
+        throw new HttpError(
+          409,
+          'This document was modified in another session or tab since you opened it. Please reopen the latest version or use "Save As New" to avoid overwriting changes.'
+        );
+      }
       const documentNumber = String(body.documentNumber || existing.document_number).trim();
       const status = String(body.status || existing.status);
       if (!documentNumber) throw new HttpError(400, "Document number is required");

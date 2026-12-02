@@ -21,7 +21,7 @@ const DEFAULT_COMPANY_JSON = JSON.stringify({
   pan: '',
   state: 'Andhra Pradesh',
   stateCode: '37',
-  documentFooter: 'Prepared by Craft Comfort HVAC Team',
+  documentFooter: '',
   signatureDetails: 'Authorized Signatory',
   bankDetails: {
     beneficiaryName: 'CRAFT COMFORT',
