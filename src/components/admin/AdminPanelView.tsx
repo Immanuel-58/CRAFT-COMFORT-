@@ -98,12 +98,42 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
 
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     setError(null);
     setMessage(null);
+
+    const username = newUserForm.username.trim().toLowerCase();
+    const fullName = newUserForm.fullName.trim();
+    const email = newUserForm.email.trim();
+    const password = newUserForm.password;
+
+    if (!username || username.length < 3 || !/^[a-z0-9._-]+$/.test(username)) {
+      setError('Username must be at least 3 characters (letters, numbers, ., _, -).');
+      return;
+    }
+    if (!fullName) {
+      setError('Full name is required.');
+      return;
+    }
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      setError('Email format is invalid.');
+      return;
+    }
+    if (!password || password.length < 8 || !/[A-Za-z]/.test(password) || !/[0-9]/.test(password)) {
+      setError('Password must be at least 8 characters and include both letters and numbers.');
+      return;
+    }
+
     setBusy(true);
     try {
-      await api.createUser(newUserForm);
-      setMessage(`User @${newUserForm.username} created.`);
+      const created = await api.createUser({
+        username,
+        fullName,
+        email,
+        role: newUserForm.role,
+        password,
+      });
+      setMessage(`User @${created.username} (${created.role}) created successfully.`);
       setNewUserForm({ username: '', fullName: '', email: '', role: 'Staff', password: '' });
       await loadTabData('users');
     } catch (err: any) {

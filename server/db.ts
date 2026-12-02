@@ -178,7 +178,13 @@ class PostgresSyncBridge implements DbClient {
       .map(s => s.trim())
       .filter(s => s.length > 0);
     for (const stmt of statements) {
-      this.execute(stmt);
+      const upper = stmt.toUpperCase();
+      if (upper.startsWith('PRAGMA ')) continue;
+      if (upper === 'BEGIN IMMEDIATE') {
+        this.execute('BEGIN');
+      } else {
+        this.execute(stmt);
+      }
     }
   }
 

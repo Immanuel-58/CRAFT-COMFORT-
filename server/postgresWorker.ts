@@ -25,14 +25,39 @@ const pool = new pg.Pool({
   connectionTimeoutMillis: 15000,
 });
 
+let txClient: pg.PoolClient | null = null;
+
 parentPort?.on('message', async (cmd: string) => {
   if (cmd === 'query') {
     try {
       const len = ctrl[1];
       const text = decoder.decode(dataBuf.subarray(0, len));
       const req = JSON.parse(text);
-      
-      const result = await pool.query(req.sql, req.params);
+      const upperSql = String(req.sql || '').trim().toUpperCase();
+
+      let result: pg.QueryResult;
+      if (upperSql === 'BEGIN' || upperSql === 'BEGIN IMMEDIATE') {
+        if (!txClient) {
+          txClient = await pool.connect();
+        }
+        result = await txClient.query('BEGIN');
+      } else if (upperSql === 'COMMIT' || upperSql === 'ROLLBACK') {
+        if (txClient) {
+          try {
+            result = await txClient.query(upperSql);
+          } finally {
+            txClient.release();
+            txClient = null;
+          }
+        } else {
+          result = { rows: [], rowCount: 0 } as unknown as pg.QueryResult;
+        }
+      } else if (txClient) {
+        result = await txClient.query(req.sql, req.params);
+      } else {
+        result = await pool.query(req.sql, req.params);
+      }
+
       const resPayload = JSON.stringify({
         rows: result.rows || [],
         rowCount: result.rowCount || 0,

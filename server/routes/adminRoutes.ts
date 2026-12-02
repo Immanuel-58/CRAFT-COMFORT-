@@ -179,7 +179,7 @@ export async function handleAdminRoutes(ctx: RequestContext): Promise<boolean> {
       const username = String(body.username || '').trim().toLowerCase();
       const fullName = String(body.fullName || '').trim();
       const email = String(body.email || '').trim();
-      const role = String(body.role || 'Staff') as UserRole;
+      const role = String(body.role || 'Staff').trim() as UserRole;
       const password = String(body.password || '');
 
       if (!username || username.length < 3 || !/^[a-z0-9._-]+$/.test(username)) {
@@ -188,8 +188,11 @@ export async function handleAdminRoutes(ctx: RequestContext): Promise<boolean> {
       if (!fullName) {
         throw new HttpError(400, 'Full name is required.');
       }
+      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        throw new HttpError(400, 'Email format is invalid.');
+      }
       if (!VALID_ROLES.has(role)) {
-        throw new HttpError(400, 'Invalid user role.');
+        throw new HttpError(400, 'Invalid role selected. Allowed roles: Administrator, Manager, Staff.');
       }
       const strengthErr = validatePasswordStrength(password);
       if (strengthErr) {
@@ -201,27 +204,38 @@ export async function handleAdminRoutes(ctx: RequestContext): Promise<boolean> {
       const now = new Date().toISOString();
       const passwordHash = hashPassword(password);
 
-      runInTransaction(() => {
-        const dup = db.prepare('SELECT id FROM users WHERE username = ?').get(username);
-        if (dup) {
-          throw new HttpError(409, `Username "${username}" is already taken.`);
-        }
+      try {
+        runInTransaction(() => {
+          const dup = db
+            .prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(?)')
+            .get(username);
+          if (dup) {
+            throw new HttpError(409, `Username "${username}" already exists.`);
+          }
 
-        db.prepare(
-          `INSERT INTO users (id, username, full_name, email, role, password_hash, is_active, must_reset_password, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`
-        ).run(
-          id,
-          username,
-          fullName,
-          email,
-          role,
-          passwordHash,
-          body.mustResetPassword ? 1 : 0,
-          now,
-          now
-        );
-      });
+          db.prepare(
+            `INSERT INTO users (id, username, full_name, email, role, password_hash, is_active, must_reset_password, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`
+          ).run(
+            id,
+            username,
+            fullName,
+            email,
+            role,
+            passwordHash,
+            body.mustResetPassword ? 1 : 0,
+            now,
+            now
+          );
+        });
+      } catch (err: any) {
+        if (err instanceof HttpError) throw err;
+        const msg = String(err?.message || '');
+        if (/unique|duplicate/i.test(msg)) {
+          throw new HttpError(409, `Username "${username}" already exists.`);
+        }
+        throw new HttpError(500, 'User creation failed due to an internal server error.');
+      }
 
       logAudit(admin, 'user_created', 'user', id, { username, role }, ip);
       const created = db.prepare('SELECT * FROM users WHERE id = ?').get(id);

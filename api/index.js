@@ -5399,13 +5399,36 @@ var pool = new esm_default.Pool({
   idleTimeoutMillis: 3e4,
   connectionTimeoutMillis: 15e3
 });
+var txClient = null;
 import_node_worker_threads.parentPort?.on("message", async (cmd) => {
   if (cmd === "query") {
     try {
       const len = ctrl[1];
       const text = decoder.decode(dataBuf.subarray(0, len));
       const req = JSON.parse(text);
-      const result = await pool.query(req.sql, req.params);
+      const upperSql = String(req.sql || "").trim().toUpperCase();
+      let result;
+      if (upperSql === "BEGIN" || upperSql === "BEGIN IMMEDIATE") {
+        if (!txClient) {
+          txClient = await pool.connect();
+        }
+        result = await txClient.query("BEGIN");
+      } else if (upperSql === "COMMIT" || upperSql === "ROLLBACK") {
+        if (txClient) {
+          try {
+            result = await txClient.query(upperSql);
+          } finally {
+            txClient.release();
+            txClient = null;
+          }
+        } else {
+          result = { rows: [], rowCount: 0 };
+        }
+      } else if (txClient) {
+        result = await txClient.query(req.sql, req.params);
+      } else {
+        result = await pool.query(req.sql, req.params);
+      }
       const resPayload = JSON.stringify({
         rows: result.rows || [],
         rowCount: result.rowCount || 0
@@ -5599,7 +5622,13 @@ var PostgresSyncBridge = class {
   exec(sql) {
     const statements = sql.split(";").map((s) => s.trim()).filter((s) => s.length > 0);
     for (const stmt of statements) {
-      this.execute(stmt);
+      const upper = stmt.toUpperCase();
+      if (upper.startsWith("PRAGMA ")) continue;
+      if (upper === "BEGIN IMMEDIATE") {
+        this.execute("BEGIN");
+      } else {
+        this.execute(stmt);
+      }
     }
   }
   close() {
@@ -7508,7 +7537,7 @@ async function handleAdminRoutes(ctx) {
       const username = String(body.username || "").trim().toLowerCase();
       const fullName = String(body.fullName || "").trim();
       const email = String(body.email || "").trim();
-      const role = String(body.role || "Staff");
+      const role = String(body.role || "Staff").trim();
       const password = String(body.password || "");
       if (!username || username.length < 3 || !/^[a-z0-9._-]+$/.test(username)) {
         throw new HttpError(400, "Username must be at least 3 characters (letters, numbers, ., _, -).");
@@ -7516,8 +7545,11 @@ async function handleAdminRoutes(ctx) {
       if (!fullName) {
         throw new HttpError(400, "Full name is required.");
       }
+      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        throw new HttpError(400, "Email format is invalid.");
+      }
       if (!VALID_ROLES.has(role)) {
-        throw new HttpError(400, "Invalid user role.");
+        throw new HttpError(400, "Invalid role selected. Allowed roles: Administrator, Manager, Staff.");
       }
       const strengthErr = validatePasswordStrength(password);
       if (strengthErr) {
@@ -7527,26 +7559,35 @@ async function handleAdminRoutes(ctx) {
       const id = `USR-${crypto6.randomUUID().slice(0, 8).toUpperCase()}`;
       const now = (/* @__PURE__ */ new Date()).toISOString();
       const passwordHash = hashPassword(password);
-      runInTransaction(() => {
-        const dup = db.prepare("SELECT id FROM users WHERE username = ?").get(username);
-        if (dup) {
-          throw new HttpError(409, `Username "${username}" is already taken.`);
+      try {
+        runInTransaction(() => {
+          const dup = db.prepare("SELECT id FROM users WHERE LOWER(username) = LOWER(?)").get(username);
+          if (dup) {
+            throw new HttpError(409, `Username "${username}" already exists.`);
+          }
+          db.prepare(
+            `INSERT INTO users (id, username, full_name, email, role, password_hash, is_active, must_reset_password, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`
+          ).run(
+            id,
+            username,
+            fullName,
+            email,
+            role,
+            passwordHash,
+            body.mustResetPassword ? 1 : 0,
+            now,
+            now
+          );
+        });
+      } catch (err) {
+        if (err instanceof HttpError) throw err;
+        const msg = String(err?.message || "");
+        if (/unique|duplicate/i.test(msg)) {
+          throw new HttpError(409, `Username "${username}" already exists.`);
         }
-        db.prepare(
-          `INSERT INTO users (id, username, full_name, email, role, password_hash, is_active, must_reset_password, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`
-        ).run(
-          id,
-          username,
-          fullName,
-          email,
-          role,
-          passwordHash,
-          body.mustResetPassword ? 1 : 0,
-          now,
-          now
-        );
-      });
+        throw new HttpError(500, "User creation failed due to an internal server error.");
+      }
       logAudit(admin, "user_created", "user", id, { username, role }, ip);
       const created = db.prepare("SELECT * FROM users WHERE id = ?").get(id);
       sendJson(res, 201, mapUserRow(created));
